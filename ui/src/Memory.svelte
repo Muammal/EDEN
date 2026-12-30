@@ -41,7 +41,7 @@
   const day = (m: Memory) => new Date(m.at * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short" });
 </script>
 
-<div class="list">
+<div class="page">
   <header><h1>Memory</h1></header>
   <p>What you asked Eden to remember. The list stays on this computer, and Eden sends it to your language model with every request, so keep passwords out of it.</p>
   <form onsubmit={add}>
@@ -65,6 +65,6 @@
 </div>
 
 <style>
-  ul { margin-top: 20px; }
-  .none { margin-top: 20px; }
+  ul { margin-top: 24px; }
+  .none { margin-top: 24px; }
 </style>

@@ -1,97 +1,129 @@
-@font-face {
-  font-family: "Source Serif 4";
-  src: url("@fontsource-variable/source-serif-4/files/source-serif-4-latin-wght-normal.woff2") format("woff2");
-  font-weight: 200 900;
-}
-@font-face {
-  font-family: "Source Serif 4";
-  src: url("@fontsource-variable/source-serif-4/files/source-serif-4-latin-ext-wght-normal.woff2") format("woff2");
-  font-weight: 200 900;
-  unicode-range: U+0100-02BA, U+1E00-1E9F, U+1EF2-1EFF, U+2C60-2C7F, U+A720-A7FF;
-}
+@import "./identity/fonts.css";
+@import "./identity/tokens.css";
 
+/* Only the seven colours of the identity, by the names in tokens.css, and this
+   one quiet line that belongs to white. */
 :root {
   color-scheme: light dark;
-  --page: light-dark(#fcfbf7, #211e17);
-  --side: light-dark(#f5f1e6, #1a1812);
-  --card: light-dark(#ffffff, #2b2720);
-  --mine: light-dark(#f4ecd6, #3a3220);
-  --hover: light-dark(#ebe4d1, #2e2a1f);
-  --line: light-dark(#e4dcc7, #3f3929);
-  --ink: light-dark(#221e14, #f3eedf);
-  --soft: light-dark(#6b644f, #b3aa91);
-  --gold: light-dark(#dcab36, #e0b44a);
-  --gold-strong: light-dark(#c99720, #efc764);
-  --on-gold: #2a1f04;
-  /* Gold that is dark or light enough to read as text. */
-  --gold-text: light-dark(#7a5a08, #ebc870);
-  --good: light-dark(#3b6e45, #97cb9f);
-  --bad: light-dark(#a93427, #f19a8d);
-  --serif: "Source Serif 4", Georgia, serif;
-  --sans: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  accent-color: light-dark(var(--eden-color-night), var(--eden-color-gold));
+  --line: light-dark(#eae6cf, var(--eden-color-charcoal));
+  /* A chosen thing: night on white, gold on night. */
+  --picked: light-dark(var(--eden-color-night), var(--eden-color-gold));
+  --on-picked: light-dark(var(--eden-color-light), var(--eden-color-night));
+}
+
+/* Night in either theme: the menu and the home view. */
+.night {
+  color-scheme: dark;
+  accent-color: var(--eden-color-gold);
+  --eden-bg: var(--eden-color-night);
+  --eden-surface: var(--eden-color-charcoal);
+  --eden-text: var(--eden-color-light);
+  --eden-muted: var(--eden-color-sun);
+  --eden-highlight: var(--eden-color-honey);
+  --eden-focus: var(--eden-color-gold);
+  background: var(--eden-bg);
+  color: var(--eden-text);
 }
 
 * { box-sizing: border-box; margin: 0; }
 html, body, #app { height: 100%; }
 body {
-  background: var(--page);
-  color: var(--ink);
-  font: 14.5px/1.5 var(--sans);
+  background: var(--eden-bg);
+  color: var(--eden-text);
+  font: var(--eden-weight-body) 16px/var(--eden-leading-body) var(--eden-font);
+  -webkit-font-smoothing: antialiased;
   overflow: hidden;
 }
-button, input, textarea { font: inherit; color: inherit; }
+button, input, textarea, select { font: inherit; color: inherit; }
 button { background: none; border: 0; cursor: pointer; }
 button:disabled { cursor: default; }
-:focus-visible { outline: 2px solid var(--gold-strong); outline-offset: 2px; }
-::selection { background: color-mix(in srgb, var(--gold) 45%, transparent); }
-* { scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+strong { font-weight: var(--eden-weight-label); }
+:focus-visible { outline: 3px solid var(--eden-focus); outline-offset: 2px; }
+::selection { background: var(--eden-color-gold); color: var(--eden-color-night); }
+* { scrollbar-width: thin; scrollbar-color: light-dark(var(--eden-color-honey), var(--eden-color-honey)) transparent; }
 
-.gold {
-  background: var(--gold);
-  color: var(--on-gold);
-  border-radius: 9px;
-  padding: 8px 16px;
-  font-weight: 600;
+h1 { font-size: 40px; font-weight: var(--eden-weight-title); line-height: var(--eden-leading-title); }
+h2 { font-size: 20px; font-weight: var(--eden-weight-label); line-height: 1.4; }
+
+/* The main button and the quiet one. */
+.gold, .plain {
+  min-height: 46px;
+  padding: 0 24px;
+  border-radius: var(--eden-radius-pill);
+  font-weight: var(--eden-weight-label);
+  line-height: 1.2;
+  background: var(--eden-accent);
+  color: var(--eden-on-accent);
+  transition: background var(--eden-fast);
 }
-.gold:hover:not(:disabled) { background: var(--gold-strong); }
-.gold:disabled { opacity: 0.45; }
+.plain { background: var(--eden-surface); color: var(--eden-text); }
+.gold:hover:not(:disabled) { background: var(--eden-color-sun); }
+.plain:hover:not(:disabled) { background: var(--picked); color: var(--on-picked); }
+.gold:disabled, .plain:disabled { opacity: 0.45; }
 .link {
-  color: var(--gold-text);
+  color: var(--eden-muted);
+  font-weight: var(--eden-weight-label);
   text-decoration: underline;
-  text-underline-offset: 3px;
+  text-underline-offset: 4px;
   padding: 2px;
 }
 .icon {
   display: grid;
   place-items: center;
-  width: 34px;
-  height: 34px;
-  border-radius: 9px;
-  color: var(--soft);
+  width: 44px;
+  height: 44px;
+  flex: none;
+  border-radius: 50%;
 }
-.icon:hover:not(:disabled) { background: var(--hover); color: var(--ink); }
-.icon svg { width: 19px; height: 19px; }
+.icon:hover:not(:disabled) { background: var(--eden-surface); }
+.icon svg { width: 22px; height: 22px; }
 
-/* A page with a list, such as Activity. */
-.list { overflow-y: auto; padding: 44px max(24px, 50% - 300px) 40px; }
-.list header { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 8px; }
-.list h1 { font: 400 32px/1.2 var(--serif); letter-spacing: -0.01em; }
-.list h2 { font: 500 17px/1.3 var(--serif); margin: 28px 0 6px; }
-.list p { color: var(--soft); max-width: 62ch; }
-.list ul { list-style: none; padding: 0; }
-.list li { display: flex; align-items: baseline; gap: 16px; padding: 9px 0; border-top: 1px solid var(--line); }
-.list time { color: var(--soft); font-variant-numeric: tabular-nums; flex: none; }
-.list .what { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.list form { display: flex; flex-wrap: wrap; gap: 8px; margin: 24px 0 4px; }
-.list input, .list select {
-  background: var(--card);
-  border: 1px solid var(--line);
-  border-radius: 9px;
-  padding: 8px 12px;
+input, select {
+  min-height: 46px;
   min-width: 0;
+  padding: 0 18px;
+  border: 0;
+  border-radius: var(--eden-radius-s);
+  background: var(--eden-surface);
 }
-.list input[type="text"] { flex: 1 1 260px; }
-.list .error { color: var(--bad); margin-top: 8px; }
+input::placeholder { color: var(--eden-muted); opacity: 1; }
+option { background: var(--eden-bg); color: var(--eden-text); }
+
+/* What came of an action. Good and bad differ by sign and words, not by colour. */
+.told, .error {
+  display: flex;
+  gap: 12px;
+  max-width: 62ch;
+  overflow-wrap: anywhere;
+}
+.told::before, .error::before {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  margin-top: 1px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font: var(--eden-weight-title) 14px/1 var(--eden-font);
+  background: var(--picked);
+  color: var(--on-picked);
+}
+.told::before { content: "✓" / ""; }
+.error::before { content: "!" / ""; }
+.error { font-weight: var(--eden-weight-label); }
+
+/* A page that is not a chat. */
+.page { overflow-y: auto; flex: 1; padding: 12px max(24px, 50% - 330px) 48px; }
+.page > header { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; margin-bottom: 10px; }
+.page h2 { margin: 36px 0 8px; }
+.page p { max-width: 62ch; }
+.page ul { list-style: none; padding: 0; }
+.page ul li { display: flex; align-items: baseline; gap: 20px; padding: 13px 0; border-top: 2px solid var(--line); }
+.page time { color: var(--eden-muted); font-variant-numeric: tabular-nums; flex: none; }
+.page .what { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.page > form { display: flex; flex-wrap: wrap; gap: 10px; margin: 26px 0 12px; }
+.page > form > input[type="text"] { flex: 1 1 260px; }
 
 @media (prefers-reduced-motion: reduce) {
   *, ::before, ::after { animation: none !important; transition: none !important; }

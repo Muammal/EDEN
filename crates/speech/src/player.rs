@@ -13,6 +13,10 @@ use std::time::{Duration, Instant};
 
 /// Bluetooth headphones swallow the first moments of a new stream.
 const LEAD_IN: Duration = Duration::from_millis(250);
+/// The longest that a finished sentence is held back for the next one.
+const HOLD: Duration = Duration::from_millis(1200);
+/// How long a letter takes to generate, until it has been measured.
+const PER_LETTER: f32 = 0.016;
 /// The output closes after this long without anything to say.
 const KEEP_OPEN: Duration = Duration::from_secs(10);
 
@@ -23,11 +27,31 @@ struct Queue {
     next: u64,
     /// Turns before this one have been cancelled.
     floor: Turn,
+    /// Sentences that are not finished yet: turn, letters, and when work began.
+    coming: BTreeMap<u64, (Turn, usize, Option<Instant>)>,
+    per_letter: Option<f32>,
     samples: VecDeque<f32>,
     queued: u64,
     played: u64,
     /// Report `Spoken` for the turn once `played` reaches the position.
     marks: VecDeque<(u64, Turn)>,
+}
+
+impl Queue {
+    /// How long sentence `number` should wait, so that the one after it is
+    /// finished before `length` of audio has been played.
+    fn hold(&self, number: u64, turn: Turn, length: Duration) -> Duration {
+        let Some(&(next_turn, letters, began)) = self.coming.get(&(number + 1)) else {
+            return Duration::ZERO;
+        };
+        if next_turn != turn || !self.samples.is_empty() {
+            return Duration::ZERO;
+        }
+        let takes = letters as f32 * self.per_letter.unwrap_or(PER_LETTER);
+        Duration::from_secs_f32(takes)
+            .saturating_sub(began.map_or(Duration::ZERO, |at| at.elapsed()))
+            .saturating_sub(length)
+    }
 }
 
 #[derive(Clone)]
@@ -52,15 +76,31 @@ impl Player {
         player
     }
 
+    /// Sentence number `number` will be delivered later.
+    pub fn expect(&self, number: u64, turn: Turn, letters: usize) {
+        let mut q = self.shared.0.lock().unwrap();
+        q.coming.insert(number, (turn, letters, None));
+    }
+
+    /// Work on sentence number `number` begins now.
+    pub fn began(&self, number: u64) {
+        if let Some(coming) = self.shared.0.lock().unwrap().coming.get_mut(&number) {
+            coming.2 = Some(Instant::now());
+        }
+    }
+
     /// Hands over sentence number `number` (counted from 0 across all turns).
     /// Every number must be delivered exactly once, with no audio if it was skipped.
     pub fn deliver(&self, number: u64, turn: Turn, audio: Vec<f32>) {
-        self.shared
-            .0
-            .lock()
-            .unwrap()
-            .ready
-            .insert(number, (turn, audio));
+        let mut q = self.shared.0.lock().unwrap();
+        if let Some((_, letters, Some(began))) = q.coming.remove(&number) {
+            if letters >= 20 && !audio.is_empty() {
+                let took = began.elapsed().as_secs_f32() / letters as f32;
+                q.per_letter = Some(q.per_letter.map_or(took, |old| (old + took) / 2.0));
+            }
+        }
+        q.ready.insert(number, (turn, audio));
+        drop(q);
         self.shared.1.notify_all();
     }
 
@@ -84,7 +124,7 @@ impl Player {
         let mut busy_at = Instant::now();
         let mut playing: Option<Turn> = None;
         loop {
-            let (sentence, spoken, idle) = {
+            let (number, sentence, spoken, idle) = {
                 let q = lock.lock().unwrap();
                 let idle = q.marks.is_empty() && q.samples.is_empty();
                 let wait = Duration::from_millis(if idle { 500 } else { 20 });
@@ -98,7 +138,8 @@ impl Player {
                 }
                 let next = q.next;
                 let sentence = q.ready.remove(&next).inspect(|_| q.next += 1);
-                (sentence.filter(|(turn, _)| *turn >= q.floor), spoken, idle)
+                let sentence = sentence.filter(|(turn, _)| *turn >= q.floor);
+                (next, sentence, spoken, idle)
             };
             for turn in spoken {
                 report(turn, FromWorker::Spoken);
@@ -129,6 +170,15 @@ impl Player {
             if audio.is_empty() {
                 self.push(audio, Some(turn));
                 continue;
+            }
+            let length = Duration::from_secs_f32(audio.len() as f32 / source_rate as f32);
+            let held = Instant::now();
+            while held.elapsed() < HOLD {
+                let q = lock.lock().unwrap();
+                if turn < q.floor || q.hold(number, turn, length).is_zero() {
+                    break;
+                }
+                drop(wake.wait_timeout(q, Duration::from_millis(20)).unwrap());
             }
             if output.is_none() {
                 match self.open() {

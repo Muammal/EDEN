@@ -17,7 +17,7 @@
 </script>
 
 <div class="page">
-  <h1>API keys</h1>
+  <header><h1>API keys</h1></header>
   <p>A key connects Eden to a service through your own free account. Create one, paste it here and save.</p>
   <div class="services">
     {#each services as service (service.id)}
@@ -29,11 +29,8 @@
 </div>
 
 <style>
-  .page { overflow-y: auto; padding: 44px max(24px, 50% - 300px) 40px; }
-  h1 { font: 400 32px/1.2 var(--serif); letter-spacing: -0.01em; margin-bottom: 8px; }
-  p { color: var(--soft); max-width: 62ch; }
-  .services { margin-top: 24px; }
-  section { border-top: 1px solid var(--line); padding: 20px 0; }
-  .small { font-size: 13px; border-top: 1px solid var(--line); padding-top: 18px; max-width: none; }
-  .back { margin-top: 20px; }
+  .services { margin-top: 20px; }
+  section { border-top: 2px solid var(--line); padding: 24px 0; }
+  .small { border-top: 2px solid var(--line); padding-top: 24px; }
+  .back { margin-top: 24px; }
 </style>

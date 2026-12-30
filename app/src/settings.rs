@@ -25,9 +25,8 @@ mute_hotkey = "Ctrl+Super+Shift+H"
 # Reply sounds.
 sounds = true
 
-# Eden's voice. British: bf_emma, bf_isabella, bm_george, bm_lewis.
-# American: af_bella, af_nicole, af_sarah, af_sky, am_adam, am_michael.
-voice = "bf_emma"
+# Eden's voice and pace. Eden's window has a page to hear and choose them.
+voice = "af_heart"
 voice_speed = 1.0
 
 # After a reply you can answer without "Hey Eden" for this many seconds.
@@ -117,6 +116,33 @@ pub fn load() -> Result<Settings> {
     parse(&text).with_context(|| format!("problem in {}", path.display()))
 }
 
+/// Writes the voice into the file and leaves everything else as it is.
+pub fn save_voice(voice: &str, speed: f32) -> Result<()> {
+    let path = data_dir()?.join("settings.toml");
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    let text = replace(&text, "voice", &format!("\"{voice}\""));
+    let text = replace(&text, "voice_speed", &format!("{speed:.2}"));
+    parse(&text)?;
+    let new = path.with_extension("new");
+    std::fs::write(&new, text)?;
+    std::fs::rename(new, path)?;
+    Ok(())
+}
+
+fn replace(text: &str, name: &str, value: &str) -> String {
+    let is_it = |line: &str| {
+        line.split_once('=')
+            .is_some_and(|(key, _)| key.trim() == name)
+    };
+    let new = format!("{name} = {value}");
+    let mut lines: Vec<&str> = text.lines().collect();
+    match lines.iter().position(|line| is_it(line)) {
+        Some(at) => lines[at] = &new,
+        None => lines.push(&new),
+    }
+    lines.join("\n") + "\n"
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -134,6 +160,18 @@ mod tests {
         let s = parse("sounds = false").unwrap();
         assert!(!s.sounds);
         assert_eq!(s.talk_hotkey, "Ctrl+Super+H");
+    }
+
+    #[test]
+    fn a_new_voice_changes_nothing_else() {
+        let text = "# voice = none\nsounds = false\nvoice = \"bf_emma\"\n";
+        let text = replace(text, "voice", "\"af_bella\"");
+        let text = replace(&text, "voice_speed", "1.10");
+        assert_eq!(
+            text,
+            "# voice = none\nsounds = false\nvoice = \"af_bella\"\nvoice_speed = 1.10\n"
+        );
+        assert_eq!(parse(&text).unwrap().voice_speed, 1.1);
     }
 
     #[test]

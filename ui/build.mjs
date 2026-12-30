@@ -47,8 +47,6 @@ await build({
   root: here,
   base: "./",
   logLevel: "warn",
-  // Style sheets are resolved separately from scripts.
-  resolve: { alias: { "@fontsource-variable": join(packages, "@fontsource-variable") } },
   plugins: [find, svelte({ configFile: false, preprocess: vitePreprocess() })],
   build: {
     outDir: join(here, "../app/ui"),

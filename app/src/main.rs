@@ -4,14 +4,15 @@ mod backup;
 mod clock;
 mod conversation;
 mod dialog;
+mod island;
 mod keys;
 mod notebook;
-mod orb;
 mod screen;
 mod settings;
 mod sounds;
 mod startup;
 mod store;
+mod sun;
 mod toast;
 mod tools;
 mod tray;
@@ -22,8 +23,8 @@ use eden_brain::Brain;
 use eden_listen::{Command, Event, Listener};
 use eden_speech::client::Worker;
 use eden_speech::protocol::{ToWorker, Turn};
+use island::Island;
 use notebook::Notebook;
-use orb::Orb;
 use settings::Settings;
 use sounds::Sound;
 use std::io::Write;
@@ -51,6 +52,8 @@ struct Eden {
     store: Arc<Store>,
     notebook: Arc<Notebook>,
     settings: Settings,
+    /// Who speaks, and how fast.
+    voice: Arc<Mutex<(String, f32)>>,
     muted: AtomicBool,
     /// The name of the microphone that is open.
     microphone: Arc<Mutex<String>>,
@@ -91,7 +94,8 @@ pub fn open_folder() {
 struct Desktop {
     app: AppHandle,
     settings: Settings,
-    orb: Orb,
+    voice: Arc<Mutex<(String, f32)>>,
+    island: Island,
     /// The microphone opens right after Eden starts, which should be silent.
     ready_before: AtomicBool,
 }
@@ -99,7 +103,7 @@ struct Desktop {
 impl World for Desktop {
     fn look(&self, look: Look, text: &str, voice: bool) {
         tray::show(&self.app, look, text);
-        self.orb.show(look, voice);
+        self.island.show(look, voice);
     }
 
     fn show(&self, show: Show) {
@@ -134,12 +138,13 @@ impl World for Desktop {
     }
 
     fn start_speech(&self, number: u32, to: Sender<Input>) -> anyhow::Result<Box<dyn Speech>> {
+        let (voice, speed) = self.voice.lock().unwrap().clone();
         let worker = Worker::start(
             &std::env::current_exe()?,
             SPEECH_FLAG,
             &settings::data_dir()?,
-            &self.settings.voice,
-            self.settings.voice_speed,
+            &voice,
+            speed,
             move |message| drop(to.send(Input::Worker(number, message))),
         )?;
         Ok(Box::new(Process(worker)))
@@ -196,12 +201,21 @@ fn start(app: &AppHandle) -> anyhow::Result<()> {
         Store::in_memory()?
     });
     let notebook = Arc::new(Notebook::open(&data.join("memory.db"))?);
-    let (orb, start_orb) = Orb::start();
+    let (island, start_island) = Island::start();
+    // A voice from an older version may be gone.
+    let known = eden_speech::engine::VOICES.contains(&settings.voice.as_str());
+    let name = if known {
+        &settings.voice
+    } else {
+        eden_speech::engine::BEST_VOICE
+    };
+    let voice = Arc::new(Mutex::new((name.to_owned(), settings.voice_speed)));
     let conversation = conversation::start(
         Desktop {
             app: app.clone(),
             settings: settings.clone(),
-            orb,
+            voice: voice.clone(),
+            island,
             ready_before: AtomicBool::new(false),
         },
         conversation::Config {
@@ -243,13 +257,14 @@ fn start(app: &AppHandle) -> anyhow::Result<()> {
             drop(ear.send(Input::Ear(event)));
         },
     )?;
-    start_orb(listener.level());
+    start_island(listener.level());
     app.manage(Eden {
         listener,
         conversation,
         store,
         notebook,
         settings: settings.clone(),
+        voice,
         muted: AtomicBool::new(false),
         microphone,
     });
@@ -328,6 +343,8 @@ fn main() {
             keys::remove_key,
             keys::open_key_page,
             window::connect,
+            window::voice,
+            window::choose_voice,
             window::send,
             window::can_answer,
             window::stop,

@@ -8,3 +8,6 @@ anyhow.workspace = true
 sherpa-onnx.workspace = true
 piper-phonemize = "1.6"
 cpal = "0.18"
+
+[dev-dependencies]
+eden-listen = { path = "../listen" }

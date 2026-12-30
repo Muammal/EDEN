@@ -1,0 +1,60 @@
+/* Eden design tokens. In components use the semantic names (--eden-bg, --eden-text...).
+   Dark follows the system; force a theme with data-theme="light" or "dark" on <html>. */
+:root {
+  --eden-color-night: #12110A;
+  --eden-color-charcoal: #2F2B1C;
+  --eden-color-honey: #8D6900;
+  --eden-color-gold: #F9C106;
+  --eden-color-sun: #FFE04A;
+  --eden-color-sand: #FFF7C4;
+  --eden-color-light: #FFFFFF;
+
+  --eden-bg: var(--eden-color-light);
+  --eden-surface: var(--eden-color-sand);
+  --eden-text: var(--eden-color-night);
+  --eden-muted: var(--eden-color-honey);
+  --eden-accent: var(--eden-color-gold);
+  --eden-on-accent: var(--eden-color-night);
+  --eden-highlight: var(--eden-color-sun);
+  --eden-focus: var(--eden-color-night);
+
+  --eden-font: "Eden", "Plus Jakarta Sans", "Estedad", system-ui, sans-serif;
+  --eden-weight-title: 800;
+  --eden-weight-label: 600;
+  --eden-weight-body: 400;
+  --eden-leading-title: 1.2;
+  --eden-leading-body: 1.6;
+
+  --eden-radius-s: 16px;
+  --eden-radius-m: 24px;
+  --eden-radius-l: 44px;
+  --eden-radius-pill: 999px;
+
+  --eden-fast: 180ms;
+  --eden-morph: 460ms;
+  --eden-ease: cubic-bezier(.2, .9, .25, 1.06);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --eden-bg: var(--eden-color-night);
+    --eden-surface: var(--eden-color-charcoal);
+    --eden-text: var(--eden-color-light);
+    --eden-muted: var(--eden-color-sun);
+    --eden-accent: var(--eden-color-gold);
+    --eden-on-accent: var(--eden-color-night);
+    --eden-highlight: var(--eden-color-honey);
+    --eden-focus: var(--eden-color-gold);
+  }
+}
+
+:root[data-theme="dark"] {
+  --eden-bg: var(--eden-color-night);
+  --eden-surface: var(--eden-color-charcoal);
+  --eden-text: var(--eden-color-light);
+  --eden-muted: var(--eden-color-sun);
+  --eden-accent: var(--eden-color-gold);
+  --eden-on-accent: var(--eden-color-night);
+  --eden-highlight: var(--eden-color-honey);
+  --eden-focus: var(--eden-color-gold);
+}

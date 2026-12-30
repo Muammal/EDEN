@@ -1,7 +1,7 @@
 //! Messages between Eden and its speech worker, sent over the worker's stdin and
 //! stdout: one kind byte, the turn number, the payload length, then the payload.
 
-use anyhow::{bail, ensure, Result};
+use anyhow::{bail, ensure, Context, Result};
 use std::io::{Read, Write};
 
 /// A turn is one request and its spoken reply. Later turns replace earlier ones.
@@ -12,6 +12,8 @@ pub enum ToWorker {
     /// 16 kHz mono audio to turn into text.
     Transcribe(Vec<f32>),
     Speak(String),
+    /// Who speaks from now on, and how fast.
+    Voice(String, f32),
     /// Drop everything belonging to turns before this one, and go quiet.
     Stop,
 }
@@ -61,6 +63,11 @@ impl ToWorker {
             }
             Self::Speak(text) => write(out, 2, turn, text.as_bytes()),
             Self::Stop => write(out, 3, turn, &[]),
+            Self::Voice(name, speed) => {
+                let mut bytes = speed.to_le_bytes().to_vec();
+                bytes.extend(name.as_bytes());
+                write(out, 4, turn, &bytes)
+            }
         }
     }
 
@@ -77,6 +84,13 @@ impl ToWorker {
             ),
             2 => Self::Speak(String::from_utf8(payload)?),
             3 => Self::Stop,
+            4 => {
+                let (speed, name) = payload.split_first_chunk().context("no speed")?;
+                Self::Voice(
+                    String::from_utf8(name.to_vec())?,
+                    f32::from_le_bytes(*speed),
+                )
+            }
             _ => bail!("unknown message {kind}"),
         };
         Ok((turn, message))
@@ -119,6 +133,7 @@ mod tests {
             ToWorker::Transcribe(vec![0.0, -0.5, 1.0]),
             ToWorker::Speak("Hello, café".into()),
             ToWorker::Stop,
+            ToWorker::Voice("af_heart".into(), 1.1),
         ];
         for (i, m) in sent.iter().enumerate() {
             m.write(&mut pipe, i as Turn).unwrap();

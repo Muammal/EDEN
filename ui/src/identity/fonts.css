@@ -1,0 +1,11 @@
+/* One family name, "Eden": Estedad for Arabic, Plus Jakarta Sans for Latin and digits.
+   Estedad also supplies . , : ! so punctuation sits correctly after Arabic words. */
+@font-face { font-family: "Eden"; font-weight: 400; font-display: swap; src: url("./fonts/plus-jakarta-sans-latin-400-normal.woff2") format("woff2"); unicode-range: U+0-20, U+22-2B, U+2D, U+2F-39, U+3B-2FF, U+2000-200B, U+2010-2025, U+2027-22FF; }
+@font-face { font-family: "Eden"; font-weight: 400; font-display: swap; src: url("./fonts/estedad-arabic-400-normal.woff2") format("woff2"); unicode-range: U+600-6FF, U+750-77F, U+FB50-FEFF, U+200C-200F; }
+@font-face { font-family: "Eden"; font-weight: 400; font-display: swap; src: url("./fonts/estedad-latin-400-normal.woff2") format("woff2"); unicode-range: U+21, U+2C, U+2E, U+3A, U+2026; }
+@font-face { font-family: "Eden"; font-weight: 600; font-display: swap; src: url("./fonts/plus-jakarta-sans-latin-600-normal.woff2") format("woff2"); unicode-range: U+0-20, U+22-2B, U+2D, U+2F-39, U+3B-2FF, U+2000-200B, U+2010-2025, U+2027-22FF; }
+@font-face { font-family: "Eden"; font-weight: 600; font-display: swap; src: url("./fonts/estedad-arabic-600-normal.woff2") format("woff2"); unicode-range: U+600-6FF, U+750-77F, U+FB50-FEFF, U+200C-200F; }
+@font-face { font-family: "Eden"; font-weight: 600; font-display: swap; src: url("./fonts/estedad-latin-600-normal.woff2") format("woff2"); unicode-range: U+21, U+2C, U+2E, U+3A, U+2026; }
+@font-face { font-family: "Eden"; font-weight: 800; font-display: swap; src: url("./fonts/plus-jakarta-sans-latin-800-normal.woff2") format("woff2"); unicode-range: U+0-20, U+22-2B, U+2D, U+2F-39, U+3B-2FF, U+2000-200B, U+2010-2025, U+2027-22FF; }
+@font-face { font-family: "Eden"; font-weight: 800; font-display: swap; src: url("./fonts/estedad-arabic-800-normal.woff2") format("woff2"); unicode-range: U+600-6FF, U+750-77F, U+FB50-FEFF, U+200C-200F; }
+@font-face { font-family: "Eden"; font-weight: 800; font-display: swap; src: url("./fonts/estedad-latin-800-normal.woff2") format("woff2"); unicode-range: U+21, U+2C, U+2E, U+3A, U+2026; }

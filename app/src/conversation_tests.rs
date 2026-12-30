@@ -22,6 +22,7 @@ impl Speech for FakeSpeech {
             ToWorker::Transcribe(s) => format!("{turn} transcribe {}", s.len()),
             ToWorker::Speak(text) => format!("{turn} speak {text}"),
             ToWorker::Stop => format!("{turn} stop"),
+            ToWorker::Voice(name, speed) => format!("{turn} voice {name} {speed}"),
         });
         Ok(())
     }
@@ -525,7 +526,7 @@ fn only_a_click_on_the_open_question_counts() {
             "ask 1 Send?",
             "attention",
             "1 speak I need your OK for that. Please click in my window.",
-            "look Thinking",
+            "look Asking",
         ]
     );
     // Eden's own voice must not open the microphone for a spoken "yes".
@@ -659,4 +660,52 @@ fn a_reminder_is_not_spoken_during_a_call() {
     let seen = stage.take();
     assert!(seen.contains(&"remind 1 Tea".to_owned()) && c.speech.is_none());
     assert!(c.state == State::Waiting, "{seen:?}");
+}
+
+#[test]
+fn a_used_up_limit_is_explained() {
+    let limit = [("A".to_owned(), Failure::LimitReached)];
+    let say = |done: &[String], secs| explain(&limit, done, Some(Duration::from_secs(secs)));
+    assert!(say(&[], 25).ends_with("try again in about a minute."));
+    assert!(say(&[], 850).ends_with("try again in about 15 minutes."));
+    assert!(say(&[], 3600).ends_with("try again in an hour or more."));
+    assert!(
+        say(&["Set a reminder".into()], 25).starts_with("Done: Set a reminder. But then: My free")
+    );
+}
+
+#[test]
+fn a_chosen_voice_is_heard_and_leaves_no_trace_in_the_chat() {
+    let (mut c, stage, _rx) = setup();
+    c.handle(Input::Voice("af_heart".into(), 1.0));
+    let seen = stage.take();
+    let at = |what: &str| seen.iter().position(|s| s.starts_with(what)).unwrap();
+    assert!(at("load") < at("1 voice af_heart 1") && at("1 voice") < at("1 speak Hi"));
+    let sentences = c.pieces.len();
+    from_worker(&mut c, FromWorker::Playing { headphones: false });
+    for _ in 0..sentences {
+        from_worker(&mut c, FromWorker::Spoken);
+    }
+    assert!(c.state == State::Waiting && c.follow_up_at.is_none());
+    assert!(c.history.is_empty() && c.chat.is_none());
+}
+
+#[test]
+fn listens_again_and_then_says_that_it_understood_nothing() {
+    let (mut c, stage, _rx) = setup();
+    c.handle(Input::Ear(Event::Listening(Trigger::WakeWord)));
+    c.handle(Input::Ear(Event::Heard(Trigger::WakeWord, vec![0.0; 10])));
+    stage.take();
+    from_worker(&mut c, FromWorker::Text(String::new()));
+    assert_eq!(stage.take(), ["look Waiting", "Talk"]);
+    c.handle(Input::Ear(Event::Listening(Trigger::Button)));
+    c.handle(Input::Ear(Event::Heard(Trigger::Button, vec![0.0; 10])));
+    from_worker(&mut c, FromWorker::Text(" ".into()));
+    assert!(stage.take().join(" ").contains("speak Sorry, I didn't"));
+    // Talk that was perhaps not meant for Eden is dropped quietly.
+    let (mut c, stage, _rx) = setup();
+    c.handle(Input::Ear(Event::Listening(Trigger::FollowUp)));
+    stage.take();
+    from_worker(&mut c, FromWorker::Text(String::new()));
+    assert_eq!(stage.take(), ["look Waiting"]);
 }

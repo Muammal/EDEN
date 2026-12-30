@@ -39,7 +39,7 @@
   }
 </script>
 
-<div class="list">
+<div class="page">
   <header>
     <h1>Activity</h1>
     {#if deeds?.length}
@@ -65,6 +65,7 @@
 
 <style>
   .none { margin-top: 28px; }
-  .outcome { color: var(--good); text-align: right; max-width: 45%; }
-  .outcome.off { color: var(--bad); }
+  .outcome { color: var(--eden-muted); text-align: right; max-width: 45%; }
+  /* What did not happen stands out. */
+  .outcome.off { color: var(--eden-text); font-weight: var(--eden-weight-label); }
 </style>

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { invoke, type Question } from "./eden.svelte";
+  import Sun from "./Sun.svelte";
 
   let { id, question }: { id: number; question: Question } = $props();
   let ready = $state(false);
@@ -19,28 +20,31 @@
 </script>
 
 <div class="ask" aria-labelledby="ask-title" role="alertdialog" tabindex="-1" aria-describedby="ask-note">
+  <div class="head"><Sun state="waiting" /> Needs you</div>
   <h2 id="ask-title">{question.title}</h2>
   {#if question.detail}<p class="detail">{question.detail}</p>{/if}
-  <p class="note" id="ask-note">{question.note}</p>
-  <div class="row">
+  <p id="ask-note">{question.note}</p>
+  <div class="buttons">
     <button class="gold" disabled={!ready || answered} onclick={() => decide(true)}>{question.yes}</button>
-    <button class="no" disabled={!ready || answered} onclick={() => decide(false)}>Don’t allow</button>
+    <button class="plain" disabled={!ready || answered} onclick={() => decide(false)}>Don’t allow</button>
   </div>
 </div>
 
 <style>
-  .ask {
-    background: var(--card);
-    border: 1.5px solid var(--gold);
-    border-radius: 16px;
-    padding: 18px 20px;
-    margin-bottom: 12px;
+  .ask { width: min(540px, 100vw - 32px); padding: 18px 26px 24px; }
+  .head { display: flex; align-items: center; gap: 12px; margin-left: -6px; color: var(--eden-color-sun); }
+  h2 { margin-top: 10px; overflow-wrap: anywhere; }
+  p { margin-top: 8px; }
+  .detail {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    max-height: 30vh;
+    overflow-y: auto;
+    padding: 12px 16px;
+    border-radius: var(--eden-radius-s);
+    background: light-dark(var(--eden-color-charcoal), var(--eden-color-night));
   }
-  h2 { font: 500 20px/1.3 var(--serif); overflow-wrap: anywhere; }
-  .detail { margin-top: 8px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 24vh; overflow-y: auto; }
-  .note { margin-top: 8px; color: var(--soft); font-size: 13.5px; }
-  .row { display: flex; gap: 8px; margin-top: 16px; }
-  .no { border: 1px solid var(--line); border-radius: 9px; padding: 8px 16px; }
-  .no:hover:not(:disabled) { background: var(--hover); }
-  .no:disabled { opacity: 0.45; }
+  .buttons { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 18px; }
+  .plain, .plain:hover:not(:disabled) { background: light-dark(var(--eden-color-charcoal), var(--eden-color-night)); color: var(--eden-color-light); }
+  :focus-visible { outline-color: var(--eden-color-light); }
 </style>

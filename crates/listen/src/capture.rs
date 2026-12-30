@@ -10,11 +10,17 @@ pub const RATE: u32 = 16_000;
 const NO_SPEECH_SECS: f32 = 5.0;
 /// This much silence after speech ends the request.
 const END_SILENCE_SECS: f32 = 0.9;
+/// A short sound right after the wake word may be its end, or a request such as
+/// "stop". The person gets this long to go on.
+const PAUSE_AFTER_WAKING_SECS: f32 = 2.0;
 /// Less speech than this is a cough or the end of the wake word.
 const MIN_SPEECH_SECS: f32 = 0.3;
 const MAX_SECS: f32 = 30.0;
 /// While waiting for speech, only this much audio from before it is kept.
 const LEAD_SECS: f32 = 0.6;
+/// The request begins this long before speech was noticed. Recognisers do
+/// worse, or return nothing at all, when a request begins with silence.
+const START_SECS: f32 = 0.35;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Trigger {
@@ -49,6 +55,8 @@ pub struct Capture {
     /// Seconds of speech so far, and how long it has been quiet since.
     speech: f32,
     silence: f32,
+    /// Where in `samples` the speech was first noticed.
+    start: Option<usize>,
 }
 
 impl Capture {
@@ -85,6 +93,7 @@ impl Capture {
             samples: Vec::new(),
             speech: 0.0,
             silence: 0.0,
+            start: None,
         })
     }
 
@@ -104,10 +113,16 @@ impl Capture {
             self.vad.pop();
         }
         if self.vad.detected() {
+            let before = self.samples.len() - samples.len();
+            self.start.get_or_insert(before);
             self.speech += secs;
             self.silence = 0.0;
         } else {
             self.silence += secs;
+            // That was only a cough or the end of the wake word.
+            if !self.heard_speech() && self.silence >= START_SECS {
+                self.start = None;
+            }
         }
         if self.trigger.by_speech() && !self.heard_speech() {
             if self.silence >= LEAD_SECS {
@@ -117,13 +132,14 @@ impl Capture {
                     .len()
                     .saturating_sub((LEAD_SECS * RATE as f32) as usize);
                 self.samples.drain(..extra);
+                self.start = None;
             }
             return Progress::Continue;
         }
         let done = self.seconds() >= MAX_SECS
             || (self.trigger != Trigger::Hotkey
                 && if self.heard_speech() {
-                    self.silence >= END_SILENCE_SECS
+                    self.silence >= self.end_silence()
                 } else {
                     self.seconds() >= NO_SPEECH_SECS && self.silence > 0.0
                 });
@@ -131,6 +147,15 @@ impl Capture {
             Progress::Finished
         } else {
             Progress::Continue
+        }
+    }
+
+    fn end_silence(&self) -> f32 {
+        let at_once = self.start.is_some_and(|s| (s as f32) < 0.3 * RATE as f32);
+        if self.trigger == Trigger::WakeWord && at_once && self.speech < 0.7 {
+            PAUSE_AFTER_WAKING_SECS
+        } else {
+            END_SILENCE_SECS
         }
     }
 
@@ -149,7 +174,12 @@ impl Capture {
 
     /// The recorded request as 16 kHz mono, or `None` if nobody spoke.
     pub fn finish(self) -> Option<Vec<f32>> {
-        self.heard_speech().then_some(self.samples)
+        if !self.heard_speech() {
+            return None;
+        }
+        let lead = (START_SECS * RATE as f32) as usize;
+        let start = self.start.unwrap_or(0).saturating_sub(lead);
+        Some(self.samples[start..].to_vec())
     }
 }
 

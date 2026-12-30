@@ -14,9 +14,14 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 use tauri::ipc::Channel;
+use tauri::window::Color;
 use tauri::{
     AppHandle, Manager, State, UserAttentionType, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
     WindowEvent,
+};
+use windows::Win32::Foundation::HWND;
+use windows::Win32::Graphics::Dwm::{
+    DwmSetWindowAttribute, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
 };
 
 const LABEL: &str = "chat";
@@ -57,9 +62,11 @@ pub fn open(app: &AppHandle, page: &'static str) {
             .inner_size(1040.0, 760.0)
             .min_inner_size(420.0, 480.0)
             .center()
+            .background_color(Color(18, 17, 10, 255))
             .build();
         match result {
             Ok(window) => {
+                paint_title_bar(&window);
                 let handle = app.clone();
                 window.on_window_event(move |event| {
                     if let WindowEvent::Destroyed = event {
@@ -70,6 +77,22 @@ pub fn open(app: &AppHandle, page: &'static str) {
             Err(error) => crate::log(&format!("problem: the window did not open: {error}")),
         }
     });
+}
+
+/// Night, with white letters, like the menu below it. Older versions of Windows
+/// only know the dark bar.
+fn paint_title_bar(window: &WebviewWindow) {
+    let Ok(handle) = window.hwnd() else { return };
+    let handle = HWND(handle.0); // Tauri has another version of this type
+    let night = 0x000A_1112_u32; // blue, green, red
+    for (what, value) in [
+        (DWMWA_USE_IMMERSIVE_DARK_MODE, 1),
+        (DWMWA_CAPTION_COLOR, night),
+        (DWMWA_TEXT_COLOR, 0x00FF_FFFF),
+    ] {
+        // SAFETY: each of these settings is a 32-bit number.
+        let _ = unsafe { DwmSetWindowAttribute(handle, what, (&raw const value).cast(), 4) };
+    }
 }
 
 /// Opens a web address in the user's own browser.
@@ -221,6 +244,23 @@ fn with_file(
         }))
     };
     run().map_err(|e: anyhow::Error| e.to_string())
+}
+
+#[tauri::command]
+pub fn voice(eden: State<Eden>) -> (String, f32) {
+    eden.voice.lock().unwrap().clone()
+}
+
+/// Keeps the voice, and lets the user hear it.
+#[tauri::command(async)]
+pub fn choose_voice(eden: State<Eden>, voice: String, speed: f32) -> Result<(), String> {
+    if !eden_speech::engine::VOICES.contains(&voice.as_str()) || !(0.5..=2.0).contains(&speed) {
+        return Err("Eden does not have this voice".into());
+    }
+    crate::settings::save_voice(&voice, speed).map_err(|e| e.to_string())?;
+    *eden.voice.lock().unwrap() = (voice.clone(), speed);
+    tell(&eden, Input::Voice(voice, speed));
+    Ok(())
 }
 
 #[tauri::command(async)]

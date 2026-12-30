@@ -16,7 +16,7 @@ fn main() -> anyhow::Result<()> {
         &std::env::current_exe()?,
         "--worker",
         Path::new(&args[0]),
-        "bf_emma",
+        "af_heart",
         1.0,
         move |m| drop(tx.send(m)),
     )?;

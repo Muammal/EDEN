@@ -34,7 +34,7 @@
     run("restore_backup", (c) => `Added ${list(c)}.${c.skipped ? ` Skipped ${c.skipped} that were already here, are over, or did not fit.` : ""}`);
 </script>
 
-<div class="list">
+<div class="page">
   <header><h1>Backup and about</h1></header>
   <h2>Backup</h2>
   <p>One file with your chats, memory and upcoming reminders. It is not encrypted, so keep it somewhere private: a folder in OneDrive is also copied to the cloud. API keys and settings are not in it.</p>
@@ -42,8 +42,8 @@
     <button class="gold" disabled={busy} onclick={save}>Save a backup</button>
     <button class="plain" disabled={busy} onclick={restore}>Restore from a file</button>
   </div>
-  <p class="small">Restoring adds what is missing. It never replaces or deletes anything.</p>
-  {#if note}<p class={["note", { bad }]} role="status">{note}</p>{/if}
+  <p>Restoring adds what is missing. It never replaces or deletes anything.</p>
+  {#if note}<p class={bad ? "error" : "told"} role="status">{note}</p>{/if}
   <h2>About</h2>
   <p>Eden {about?.version}. Its settings, chats and speech models are in {about?.folder}.</p>
   <div class="row">
@@ -53,11 +53,6 @@
 </div>
 
 <style>
-  .row { display: flex; flex-wrap: wrap; gap: 10px 16px; margin: 14px 0 10px; }
-  .plain { border: 1px solid var(--line); border-radius: 9px; padding: 8px 16px; }
-  .plain:hover:not(:disabled) { background: var(--hover); }
-  .small { font-size: 13px; }
-  .note { color: var(--good); margin-top: 10px; overflow-wrap: anywhere; }
-  .note.bad { color: var(--bad); }
-  h2 { margin-top: 30px; }
+  .row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 20px; margin: 18px 0 14px; }
+  .told, .error { margin-top: 18px; }
 </style>

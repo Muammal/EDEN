@@ -8,6 +8,11 @@ use std::sync::{Arc, Mutex};
 
 /// Serves the same response to every request and counts them.
 fn server(response: &'static str) -> (String, Arc<AtomicUsize>) {
+    server_with(vec![response])
+}
+
+/// Serves one response after the other, and the last one from then on.
+fn server_with(responses: Vec<&'static str>) -> (String, Arc<AtomicUsize>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/v1", listener.local_addr().unwrap());
     let count = Arc::new(AtomicUsize::new(0));
@@ -38,7 +43,8 @@ fn server(response: &'static str) -> (String, Arc<AtomicUsize>) {
                     break;
                 }
             }
-            seen.fetch_add(1, Ordering::SeqCst);
+            let nth = seen.fetch_add(1, Ordering::SeqCst);
+            let response = responses[nth.min(responses.len() - 1)];
             stream.write_all(response.as_bytes()).unwrap();
         }
     });
@@ -73,6 +79,8 @@ data: {\"choices\":[{\"delta\":{\"content\":\"Hello \"}}]}\n\n\
 : keep-alive\n\n\
 data: {\"choices\":[{\"delta\":{\"content\":\"there.\"}}]}\n\n\
 data: {\"choices\":[],\"usage\":{}}\n\ndata: [DONE]\n\n";
+const SHORT_LIMIT: &str =
+    "HTTP/1.1 429 Too Many Requests\r\nretry-after: 1\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
 const LIMIT: &str =
     "HTTP/1.1 429 Too Many Requests\r\nretry-after: 60\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
 const BAD_KEY: &str =
@@ -99,6 +107,24 @@ fn moves_on_when_a_limit_is_reached_and_leaves_that_provider_alone() {
         assert!(matches!(ask(&brain).0, Outcome::Answered(name) if name == "B"));
     }
     assert_eq!(tries.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn waits_for_a_limit_that_is_over_soon() {
+    let (url, tries) = server_with(vec![SHORT_LIMIT, GOOD]);
+    let (outcome, said) = ask(&Brain::new(vec![provider("A", &url)]));
+    assert!(matches!(outcome, Outcome::Answered(_)));
+    assert_eq!(
+        (said.as_str(), tries.load(Ordering::SeqCst)),
+        ("Hello there.", 2)
+    );
+
+    // Not for a minute, and not after the user has said stop.
+    let started = std::time::Instant::now();
+    let (url, _) = server(LIMIT);
+    let (outcome, _) = ask(&Brain::new(vec![provider("A", &url)]));
+    assert!(matches!(outcome, Outcome::Failed(_)));
+    assert!(started.elapsed().as_secs() < 5);
 }
 
 #[test]

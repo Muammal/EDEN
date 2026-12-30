@@ -1,11 +1,14 @@
 //! The tray icon: Eden's only visible part while idle.
 
+use crate::sun::Sun;
 use crate::{startup, window};
 use serde::Serialize;
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, Wry};
+use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetSystemMetricsForDpi};
+use windows::Win32::UI::WindowsAndMessaging::SM_CXSMICON;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -13,6 +16,8 @@ pub enum Look {
     Waiting,
     Listening,
     Thinking,
+    /// Only a click by the user goes on from here.
+    Asking,
     Speaking,
     Muted,
     Problem,
@@ -106,38 +111,27 @@ pub fn show_talk_key(app: &AppHandle, text: &str) {
     }
 }
 
-/// A ring with a core: always gold while Eden is well. The core turns dark
-/// while it listens, and the ring pale while it thinks and deep while it speaks.
-/// Muted is grey with a slash, and a problem is red.
+/// The sun, in the colour that stands out on the taskbar: gold on a dark one,
+/// night on a light one. Its rays are out while Eden is muted, and it has a
+/// ring when it needs the user.
 fn icon(look: Look) -> Image<'static> {
-    const N: usize = 32;
-    let (ring, core, slash) = match look {
-        Look::Waiting => ([204, 156, 48], [255, 248, 228], false),
-        Look::Listening => ([255, 204, 77], [96, 64, 8], false),
-        Look::Thinking => ([240, 221, 170], [204, 156, 48], false),
-        Look::Speaking => ([158, 106, 18], [255, 212, 98], false),
-        Look::Muted => ([128, 128, 128], [70, 70, 70], true),
-        Look::Problem => ([200, 66, 58], [250, 235, 230], false),
+    // SAFETY: only asks for the size of a small icon.
+    let n = unsafe { GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForSystem()) }.max(16);
+    let [r, g, b] = if startup::light_taskbar() {
+        [18, 17, 10]
+    } else {
+        [249, 193, 6]
     };
-    let mix = |a: [i32; 3], b: [i32; 3], t: f32| -> [f32; 3] {
-        std::array::from_fn(|i| a[i] as f32 * (1.0 - t) + b[i] as f32 * t)
-    };
-    let mut pixels = Vec::with_capacity(N * N * 4);
-    for y in 0..N {
-        for x in 0..N {
-            let (dx, dy) = (x as f32 - 15.5, y as f32 - 15.5);
-            let r = (dx * dx + dy * dy).sqrt();
-            let mut rgb = mix(ring, core, (7.0 - r).clamp(0.0, 1.0));
-            let mut alpha = (15.0 - r).clamp(0.0, 1.0);
-            if slash {
-                let d = (dx + dy).abs() / std::f32::consts::SQRT_2;
-                let on = (2.4 - d).clamp(0.0, 1.0);
-                rgb = rgb.map(|c| c * (1.0 - on) + 235.0 * on);
-                alpha = alpha.max(on * (16.0 - r).clamp(0.0, 1.0));
-            }
-            pixels.extend(rgb.map(|c| c as u8));
-            pixels.push((alpha * 255.0) as u8);
+    let sun = Sun::still(look);
+    // The rays are longest while Eden speaks: 114 units.
+    let pixel = 2.0 * 115.0 / n as f32;
+    let place = |i: i32| (i as f32 + 0.5 - n as f32 / 2.0) * pixel;
+    let mut pixels = Vec::with_capacity((n * n * 4) as usize);
+    for y in 0..n {
+        for x in 0..n {
+            let cover = sun.at(place(x), place(y), pixel);
+            pixels.extend([r, g, b, (cover * 255.0) as u8]);
         }
     }
-    Image::new_owned(pixels, N as u32, N as u32)
+    Image::new_owned(pixels, n as u32, n as u32)
 }

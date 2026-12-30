@@ -1099,6 +1099,7 @@ version = "1.0.0"
 dependencies = [
  "anyhow",
  "cpal",
+ "eden-listen",
  "piper-phonemize",
  "sherpa-onnx",
 ]

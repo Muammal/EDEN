@@ -59,7 +59,7 @@
   const repeats: Record<Repeat, string> = { never: "Once", daily: "Every day", weekdays: "Monday to Friday", weekly: "Every week" };
 </script>
 
-<div class="list">
+<div class="page">
   <header><h1>Reminders</h1></header>
   <p>Eden says them aloud and shows a notification. If the computer was off or asleep, they come as soon as it is back.</p>
   <form onsubmit={add}>
@@ -90,8 +90,7 @@
 </div>
 
 <style>
-  time { width: 150px; }
-  small { display: block; color: var(--soft); font-size: 13px; }
-  .done .what { color: var(--soft); }
-  .none { margin-top: 20px; }
+  time { width: 190px; }
+  small { display: block; color: var(--eden-muted); font-size: 16px; }
+  .none { margin-top: 24px; }
 </style>

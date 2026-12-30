@@ -32,6 +32,8 @@ pub trait Toolbox {
     fn definitions(&self) -> Value;
     /// Runs one tool and returns what the model gets to read.
     fn run(&self, name: &str, arguments: &Value) -> String;
+    /// A free limit is used up for a moment, and the answer goes on after it.
+    fn waiting(&self) {}
 }
 
 /// A tool the model asked for, when the caller runs it.
@@ -119,6 +121,10 @@ const REST_UNREACHABLE: Duration = Duration::from_secs(20);
 const REST_LIMIT: Duration = Duration::from_secs(30);
 const REST_REJECTED: Duration = Duration::from_secs(600);
 const REST_MAX: Duration = Duration::from_secs(3600);
+/// Free plans allow a few requests per minute, and a question that needs a tool
+/// takes two. So a short wait beats giving up: this long at a time, and in all.
+const PAUSE: Duration = Duration::from_secs(20);
+const PAUSES: Duration = Duration::from_secs(40);
 
 pub struct Brain {
     providers: Vec<Provider>,
@@ -149,7 +155,10 @@ impl Brain {
     ) -> Outcome {
         let mut steps = Vec::new();
         let mut spoke_before = false;
-        for round in 0.. {
+        let mut paused = Duration::ZERO;
+        let mut round = 0;
+        loop {
+            let toolbox = tools;
             let tools = tools.filter(|_| round < TOOL_ROUNDS);
             let mut spoke = false;
             let (name, calls) =
@@ -162,8 +171,26 @@ impl Brain {
                     on_text(t);
                 }) {
                     Ok(answer) => answer,
+                    Err(Outcome::Failed(failures)) => {
+                        let limited = failures.iter().any(|(_, f)| *f == Failure::LimitReached);
+                        match self.free_in().filter(|_| limited) {
+                            Some(wait) if wait <= PAUSE && paused + wait <= PAUSES => {
+                                if let Some(toolbox) = toolbox {
+                                    toolbox.waiting();
+                                }
+                                let wait = wait + Duration::from_millis(200);
+                                paused += wait;
+                                if !pause(wait, cancelled) {
+                                    return Outcome::Cancelled;
+                                }
+                                continue;
+                            }
+                            _ => return Outcome::Failed(failures),
+                        }
+                    }
                     Err(outcome) => return outcome,
                 };
+            round += 1;
             spoke_before |= spoke;
             let Some(tools) = tools.filter(|_| !calls.is_empty()) else {
                 return Outcome::Answered(name);
@@ -179,7 +206,6 @@ impl Brain {
                 steps.push(Step { result, ..call });
             }
         }
-        unreachable!()
     }
 
     /// Lets the model pick the next step, which the caller then carries out.
@@ -267,6 +293,18 @@ impl Brain {
         }
         Err(Outcome::Failed(failures))
     }
+}
+
+/// Sleeps, and returns false if `cancelled` turns true meanwhile.
+fn pause(time: Duration, cancelled: &dyn Fn() -> bool) -> bool {
+    let until = Instant::now() + time;
+    while Instant::now() < until {
+        if cancelled() {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    true
 }
 
 /// Checks a key without using up any of the free limit.

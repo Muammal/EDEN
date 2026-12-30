@@ -57,6 +57,7 @@ impl Job<'_> {
         let mut looking_for = None;
         let mut typed = String::new();
         let mut confused = 0;
+        let mut questioned = Vec::new();
         for _ in 0..STEPS {
             if (self.cancelled)() {
                 return "The user stopped this.".into();
@@ -124,6 +125,17 @@ impl Job<'_> {
                 done.push(format!(
                     "({what} is refused: password fields are the user's alone.)"
                 ));
+                continue;
+            }
+            // Models now and then press a button again although it worked. Once per
+            // button they have to think twice; "press it two times" still works.
+            let again = action == Action::Press && done.last() == Some(&format!("{what}: done"));
+            if again && !questioned.contains(&what) {
+                done.push(format!(
+                    "(Not pressed again, because {what} has just worked. If the task is done, call \
+finish. Repeat it only if the task needs it more than once.)"
+                ));
+                questioned.push(what);
                 continue;
             }
             if done.iter().filter(|d| d.starts_with(&what)).count() >= 3 {

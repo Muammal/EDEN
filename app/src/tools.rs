@@ -32,6 +32,8 @@ pub enum Step {
     Note(String),
     /// Working in a window.
     Screen(String),
+    /// Until a free limit allows the next request.
+    Wait(String),
 }
 
 /// Where NOCA is, and Eden's data folder.
@@ -62,6 +64,8 @@ pub struct Tools<'a> {
     pub files: Mutex<Vec<Found>>,
     /// The model has read something in this turn that others may have written.
     pub outside: AtomicBool,
+    /// What has been done in this turn.
+    pub done: Mutex<Vec<String>>,
     pub on_step: &'a dyn Fn(Step),
     pub on_sources: &'a dyn Fn(Vec<Source>),
     /// Waits for the user to click.
@@ -106,6 +110,9 @@ impl Tools<'_> {
 
     fn note(&self, what: &str, outcome: &str) {
         let _ = self.store.add_deed(what, outcome);
+        if outcome == "done" {
+            self.done.lock().unwrap().push(what.into());
+        }
     }
 
     /// Does something at once, notes it, and says how it went.
@@ -681,6 +688,10 @@ impl Toolbox for Tools<'_> {
         all
     }
 
+    fn waiting(&self) {
+        (self.on_step)(Step::Wait(String::new()));
+    }
+
     fn run(&self, name: &str, arguments: &Value) -> String {
         let text = |key: &str| {
             arguments[key]
@@ -757,6 +768,7 @@ mod tests {
             sources: Mutex::default(),
             files: Mutex::default(),
             outside: AtomicBool::new(false),
+            done: Mutex::default(),
             on_step: &|_| {},
             on_sources: &|_| {},
             allowed: &|question| {

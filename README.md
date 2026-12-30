@@ -21,8 +21,9 @@ the installer:
 
 Say "Hey Eden", or hold Ctrl+Win+H, and speak. After a reply you can answer for a few
 seconds without the wake word. Say "stop", or call Eden again, to cut it off.
-Ctrl+Win+Shift+H mutes it, which closes the microphone. A gold orb above the taskbar
-shows when it is listening, thinking or speaking.
+Ctrl+Win+Shift+H mutes it, which closes the microphone. A small sun at the top of
+the screen shows when it is listening, thinking or speaking. It hides while Eden's own
+window is in front.
 
 Click the tray icon, or start Eden again, to open the chat window. Typed and spoken
 messages share the same chats.
@@ -31,14 +32,19 @@ Eden needs a free API key: open "API keys" in the window. A Tavily key is
 optional and improves web search, which otherwise uses DuckDuckGo.
 
 - `crates/listen`: microphone, wake word, and recording of one request
-- `crates/speech`: speech recognition (Moonshine) and voice (Kokoro), in a second
+- `crates/speech`: speech recognition (Parakeet) and voice (Kokoro 1.0), in a second
   process that only exists while they are needed
 - `crates/brain`: language models with fallback (Groq, Gemini, local Ollama)
 - `crates/web`: web search, page reading, weather (Open-Meteo, for non-commercial use)
 - `crates/hands`: apps, files, volume, media keys, open windows, and running NOCA
 - `installer`: the NSIS script. Building it needs NSIS in `EdenData/setup/nsis`
-- `app`: the conversation, window, saved chats, memory, reminders, orb, tray icon, sounds, hotkeys, settings
+- `app`: the conversation, window, saved chats, memory, reminders, the sun on the screen, tray icon, sounds, hotkeys, settings
 - `ui`: the window, in Svelte. `node ui/build.mjs` builds it into `app/ui`
+
+The look follows Eden's visual identity: seven colours, one typeface and a sun with ten
+rays, all in `ui/src/identity`. `app/src/sun.rs` draws the same sun on the screen and in
+the tray. `app/icons/make.py` makes the icons and `installer/art/make.mjs` the pictures of
+the setup, which `node installer/build.mjs --preview` shows without installing anything.
 
 Settings, models, the log and build output are in `%USERPROFILE%\EdenData`. Keys are in
 the Windows Credential Manager. Audio stays on this computer and is never saved. The

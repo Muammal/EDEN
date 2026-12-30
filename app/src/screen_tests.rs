@@ -208,3 +208,21 @@ fn the_window_is_described_briefly() {
     let text = describe(&many, None, false);
     assert!(text.len() < VIEW_CHARS + 100 && text.ends_with("use look_for)"));
 }
+
+#[test]
+fn a_button_that_worked_is_not_pressed_again_by_mistake() {
+    let press = || act("@e2", "press");
+    let hands = Fake::default();
+    run(&hands, false, true, vec![press(), press(), finish()]);
+    assert_eq!(hands.acted.borrow().len(), 1);
+
+    // Insisting works, for tasks that need it twice.
+    let hands = Fake::default();
+    run(
+        &hands,
+        false,
+        true,
+        vec![press(), press(), press(), finish()],
+    );
+    assert_eq!(hands.acted.borrow().len(), 2);
+}

@@ -12,7 +12,8 @@ fn main() -> anyhow::Result<()> {
     let ears = Ears::load(models)?;
     println!("ears loaded in {:.2} s", start.elapsed().as_secs_f32());
     let start = Instant::now();
-    let voice = Voice::load(models, args.get(1).map_or("bf_emma", |s| s), 1.0)?;
+    let voice = Voice::load(models)?;
+    let manner = Manner::new(args.get(1).map_or(BEST_VOICE, |s| s), 1.0);
     println!("voice loaded in {:.2} s", start.elapsed().as_secs_f32());
     for text in [
         "Sure, here you go.",
@@ -21,7 +22,7 @@ fn main() -> anyhow::Result<()> {
         "The meeting with Doctor Smith starts at 4:30, and it costs $25.",
     ] {
         let start = Instant::now();
-        let audio = voice.speak(text)?;
+        let audio = voice.speak(text, manner)?;
         let (spoke, secs) = (
             start.elapsed().as_secs_f32(),
             audio.len() as f32 / voice.rate() as f32,

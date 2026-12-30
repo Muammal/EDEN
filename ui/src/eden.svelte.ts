@@ -1,5 +1,7 @@
 // Everything the window knows, kept up to date by Eden.
 
+import type { SunState } from "./identity/sun";
+
 type Core = {
   invoke<T>(command: string, args?: Record<string, unknown>): Promise<T>;
   Channel: new <T>() => { onmessage: (message: T) => void };
@@ -10,12 +12,12 @@ export const invoke = core.invoke;
 export type Source = { title: string; url: string; text: string };
 export type Message = { mine: boolean; text: string; sources: Source[] };
 export type Chat = { id: number; title: string; updated: number };
-export type Look = "waiting" | "listening" | "thinking" | "speaking" | "muted" | "problem";
-type Step = { tool: "search" | "read" | "weather" | "open" | "find" | "sound" | "screen"; about: string };
+export type Look = "waiting" | "listening" | "thinking" | "asking" | "speaking" | "muted" | "problem";
+type Step = { tool: "search" | "read" | "weather" | "open" | "find" | "sound" | "screen" | "wait"; about: string };
 export type Question = { title: string; detail: string; note: string; yes: string };
 export type Deed = { at: number; what: string; outcome: string };
 
-const pages = ["chat", "keys", "activity", "memory", "reminders", "about", "welcome"] as const;
+const pages = ["chat", "keys", "activity", "memory", "reminders", "voice", "about", "welcome"] as const;
 export type Page = (typeof pages)[number];
 
 type Show =
@@ -44,6 +46,8 @@ export const eden = $state({
   notice: null as { text: string; needsKey: boolean } | null,
   look: "waiting" as Look,
   status: "",
+  /** How loud the microphone is while Eden listens, from 0 to 1. */
+  level: 0,
   chats: [] as Chat[],
   view: pages.find((page) => location.hash === `#${page}`) ?? ((localStorage.getItem("welcomed") ? "chat" : "welcome") as Page),
   /** Counts up when memories or reminders have changed. */
@@ -65,12 +69,27 @@ export async function loadKeys() {
   return all;
 }
 
+/** What the sun does. While the microphone is off, its rays are out. */
+export function sunState(): SunState {
+  if (eden.ask || eden.look === "asking" || eden.look === "problem") return "waiting";
+  if (eden.look === "listening") return "listening";
+  if (eden.look === "speaking" || (eden.answer && !eden.step)) return "answering";
+  if (eden.look === "thinking" || eden.answer !== null) return "thinking";
+  return eden.look === "muted" ? "working" : "idle";
+}
+
+// The sun and its wave follow the voice.
+setInterval(async () => {
+  if (eden.look === "listening") eden.level = (await invoke<{ level: number }>("hearing")).level;
+}, 100);
+
 function describe(step: Step) {
   if (step.tool === "search") return `Searching the web for “${step.about}”`;
   if (step.tool === "read") return `Reading ${site(step.about)}`;
   if (step.tool === "weather") return `Checking the weather in ${step.about}`;
   if (step.tool === "open") return `Opening ${step.about.includes("://") ? site(step.about) : step.about}`;
   if (step.tool === "find") return `Looking for files named “${step.about}”`;
+  if (step.tool === "wait") return "Waiting a few seconds for the free limit";
   return step.about;
 }
 

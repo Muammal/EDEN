@@ -2,6 +2,10 @@
 
 /// The first piece may end at a comma once it is this long, so speech starts early.
 const FIRST_MIN: usize = 18;
+/// Generating a piece takes about a third as long as hearing it. One that is much
+/// longer than the piece before it would come too late, so it may end at a comma.
+const GROWTH: usize = 2;
+const LONG: usize = 90;
 const MIN: usize = 25;
 /// A piece this long is cut at the next space even without punctuation.
 const MAX: usize = 260;
@@ -9,7 +13,8 @@ const MAX: usize = 260;
 #[derive(Default)]
 pub struct Pieces {
     buffer: String,
-    started: bool,
+    /// Letters in the last piece, 0 before the first.
+    last: usize,
     /// Inside a block of program code, which is not worth hearing.
     code: bool,
 }
@@ -24,7 +29,7 @@ impl Pieces {
             let raw = std::mem::replace(&mut self.buffer, rest);
             let piece = self.speakable(&raw);
             if !piece.is_empty() {
-                self.started = true;
+                self.last = piece.chars().count();
                 done.push(piece);
             }
         }
@@ -54,6 +59,13 @@ impl Pieces {
     fn cut(&self) -> Option<usize> {
         let mut chars = self.buffer.char_indices().peekable();
         let mut length = 0;
+        let started = self.last > 0;
+        // From this length on, a comma ends the piece.
+        let clause_min = match self.last {
+            0 => FIRST_MIN,
+            last if last < LONG => (last * GROWTH).max(MIN),
+            _ => MAX,
+        };
         while let Some((at, c)) = chars.next() {
             length += 1;
             let after = at + c.len_utf8();
@@ -65,9 +77,9 @@ impl Pieces {
                 continue;
             }
             let sentence = matches!(c, '.' | '!' | '?' | '…')
-                && length >= if self.started { MIN } else { 2 }
+                && length >= if started { MIN } else { 2 }
                 && !(c == '.' && abbreviation(&self.buffer[..at]));
-            let clause = !self.started && length >= FIRST_MIN && matches!(c, ',' | ';' | ':' | '—');
+            let clause = length >= clause_min && matches!(c, ',' | ';' | ':' | '—');
             if sentence || clause || length >= MAX {
                 return Some(after);
             }
@@ -156,6 +168,14 @@ mod tests {
         assert_eq!(
             stream("Sure, it looks dry today, with some cloud. Tomorrow is warmer, and mostly sunny. Enjoy!"),
             ["Sure, it looks dry today,", "with some cloud. Tomorrow is warmer, and mostly sunny.", "Enjoy!"]
+        );
+    }
+
+    #[test]
+    fn a_long_sentence_after_a_short_one_ends_at_a_comma() {
+        assert_eq!(
+            stream("Hi, I'm Eden. This is how I sound when I tell you about the weather, remind you of something, or say good morning."),
+            ["Hi, I'm Eden.", "This is how I sound when I tell you about the weather,", "remind you of something, or say good morning."]
         );
     }
 

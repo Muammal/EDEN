@@ -1,17 +1,18 @@
 <script lang="ts">
-  import { onMount, tick } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import About from "./About.svelte";
   import Activity from "./Activity.svelte";
-  import Approval from "./Approval.svelte";
   import Composer from "./Composer.svelte";
-  import { connect, eden, openLink } from "./eden.svelte";
+  import { connect, eden, openLink, sunState } from "./eden.svelte";
+  import Island from "./Island.svelte";
   import Keys from "./Keys.svelte";
   import Memory from "./Memory.svelte";
   import Message from "./Message.svelte";
-  import Orb from "./Orb.svelte";
   import Reminders from "./Reminders.svelte";
   import Sidebar from "./Sidebar.svelte";
   import Sources from "./Sources.svelte";
+  import Sun, { remember } from "./Sun.svelte";
+  import Voice from "./Voice.svelte";
   import Welcome from "./Welcome.svelte";
 
   let menu = $state(false);
@@ -19,10 +20,17 @@
   let following = true;
 
   const empty = $derived(!eden.ask && !eden.messages.length && eden.answer === null && !eden.notice);
+  const home = $derived(eden.view === "chat" && empty);
   const hour = new Date().getHours();
-  const greeting = hour < 5 ? "Up late?" : hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
+  const greeting = hour < 5 ? "Up late?" : hour < 12 ? "Good morning." : hour < 18 ? "Good afternoon." : "Good evening.";
 
   onMount(connect);
+
+  // The sun moves between the home view and the island.
+  $effect.pre(() => {
+    void [home, eden.view === "welcome"];
+    untrack(remember);
+  });
 
   // Keep the newest text in view, unless the user has scrolled up to read.
   $effect(() => {
@@ -52,14 +60,17 @@
 <div class={["app", { menu }]}>
   <Sidebar close={() => (menu = false)} />
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-  <main onpointerdown={() => (menu = false)}>
+  <main class={{ night: home || eden.view === "welcome" }} onpointerdown={() => (menu = false)}>
     <button class="icon burger" aria-label="Show chats" onclick={() => (menu = true)}>
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16" /></svg>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16" /></svg>
     </button>
+    {#if !home && eden.view !== "welcome"}<Island />{/if}
     {#if eden.view === "keys"}
       <Keys />
     {:else if eden.view === "activity"}
       <Activity />
+    {:else if eden.view === "voice"}
+      <Voice />
     {:else if eden.view === "about"}
       <About />
     {:else if eden.view === "welcome"}
@@ -69,15 +80,19 @@
     {:else if eden.view === "reminders"}
       <Reminders />
     {:else if empty}
-      <div class="empty">
-        <Orb look={eden.look} size={76} />
+      <div class="home">
+        <div class="sky"><Sun state={sunState()} level={eden.level} rises /></div>
         <h1>{greeting}</h1>
-        <Composer />
-        {#if eden.canAnswer}
-          <p>Type here, or say “Hey Eden”.</p>
+        {#if !eden.canAnswer}
+          <p>I need a free API key before I can answer. <button class="link" onclick={() => (eden.view = "keys")}>Add a key</button></p>
+        {:else if eden.look === "muted"}
+          <p>I’m muted. Type here, or press Ctrl+Win+Shift+H so I can hear you.</p>
+        {:else if eden.look === "problem"}
+          <p>{eden.status}</p>
         {:else}
-          <p>Eden needs a free API key before it can answer. <button class="link" onclick={() => (eden.view = "keys")}>Add a key</button></p>
+          <p>Where do we start? Type, or say “Hey Eden”.</p>
         {/if}
+        <Composer />
       </div>
     {:else}
       <div class="thread" bind:this={thread} {onscroll}>
@@ -85,29 +100,22 @@
           {#each eden.messages as message, i (i)}
             <Message {message} />
           {/each}
-          {#if eden.answer !== null}
-            {#if eden.answer}
-              <Message message={{ mine: false, text: eden.answer, sources: [] }} writing />
-            {/if}
-            <div class="working" role="status">
-              <Orb look={eden.look} />
-              {#if eden.ask}Waiting for your answer{:else if eden.step}{eden.step}{:else if !eden.answer}Thinking{/if}
-            </div>
+          {#if eden.answer}
+            <Message message={{ mine: false, text: eden.answer, sources: [] }} writing />
           {/if}
           {#if eden.notice}
-            <div class="notice" role="alert">
-              {eden.notice.text}
-              {#if eden.notice.needsKey}
-                <button class="link" onclick={() => (eden.view = "keys")}>Open API keys</button>
-              {/if}
+            <div class="error" role="alert">
+              <p>
+                {eden.notice.text}
+                {#if eden.notice.needsKey}
+                  <button class="link" onclick={() => (eden.view = "keys")}>Open API keys</button>
+                {/if}
+              </p>
             </div>
           {/if}
         </div>
       </div>
       <div class="dock">
-        {#if eden.ask}
-          {#key eden.ask.id}<Approval id={eden.ask.id} question={eden.ask.question} />{/key}
-        {/if}
         <Composer />
       </div>
     {/if}
@@ -120,30 +128,21 @@
 <style>
   .app { display: flex; height: 100%; }
   main { flex: 1; min-width: 0; display: flex; flex-direction: column; position: relative; }
-  .burger { display: none; position: absolute; top: 10px; left: 10px; z-index: 1; }
-  .empty {
-    margin: auto;
-    width: min(680px, 100% - 40px);
-    padding-bottom: 9vh;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-  }
-  h1 { font: 400 40px/1.15 var(--serif); letter-spacing: -0.015em; margin: 26px 0 28px; }
-  .empty p { color: var(--soft); margin-top: 16px; }
+  .burger { display: none; position: absolute; top: 18px; left: 12px; z-index: 1; }
+  .home { margin: auto; width: min(680px, 100% - 48px); padding: 24px 0 36px; }
+  /* The sun rises from behind the edge below it. */
+  .sky { overflow: hidden; padding: 12px; margin-bottom: 20px; }
+  .sky :global(.sun) { width: min(300px, 40vh); height: min(300px, 40vh); margin: 0 auto; }
+  h1 { font-size: 56px; }
+  .home p { font-size: 20px; margin: 8px 0 28px; }
   .thread { flex: 1; overflow-y: auto; }
-  .column { width: min(720px, 100% - 40px); margin: 0 auto; padding: 36px 0 20px; }
-  .working { display: flex; align-items: center; gap: 12px; color: var(--soft); min-height: 30px; }
-  .notice {
-    border-left: 3px solid var(--gold);
-    padding: 4px 0 4px 14px;
-    margin: 6px 0 20px;
-  }
-  .dock { width: min(740px, 100% - 32px); margin: 0 auto; padding-bottom: 18px; }
-  @media (max-width: 760px) {
+  .column { width: min(760px, 100% - 48px); margin: 0 auto; padding: 14px 0 20px; }
+  .error { margin: 6px 0 20px; }
+  .dock { width: min(760px, 100% - 48px); margin: 0 auto; padding-bottom: 20px; }
+  @media (max-width: 820px) {
     .burger { display: grid; }
-    .column { padding-top: 54px; }
+    h1 { font-size: 40px; }
     .app > :global(aside.chats) { display: none; }
-    .app.menu > :global(aside.chats) { display: flex; position: absolute; inset: 0 auto 0 0; z-index: 3; box-shadow: 0 0 40px #0006; }
+    .app.menu > :global(aside.chats) { display: flex; position: absolute; inset: 0 auto 0 0; z-index: 3; }
   }
 </style>
