@@ -64,8 +64,12 @@ opens pages that you or a search named, never addresses inside your own network.
 
 The `live` test in `app/src/conversation_tests.rs` runs a whole conversation out loud.
 
-`piper-phonemize`, which works out pronunciation, is GPL-3.0-or-later. That is no
-concern for personal use, but a copy of Eden given to others must follow the GPL.
+## Licence
+
+Copyright (C) 2026 Muammal. Eden is free software under the GNU General Public License,
+version 3, in `LICENSE`. It comes without any warranty. `piper-phonemize`, which works
+out pronunciation, is under the GPL too. The licences of the speech models, NOCA and the
+typefaces are listed in `installer/THIRD-PARTY.txt`.
 
 ## What Eden may do
 

@@ -1,6 +1,7 @@
 {
   "name": "eden-ui",
   "private": true,
+  "license": "GPL-3.0-only",
   "type": "module",
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^7",

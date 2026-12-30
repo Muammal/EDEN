@@ -5,6 +5,7 @@ members = ["crates/listen", "crates/speech", "crates/brain", "crates/web", "crat
 [workspace.package]
 version = "1.0.0"
 edition = "2021"
+license = "GPL-3.0-only"
 
 [workspace.dependencies]
 anyhow = "1"
