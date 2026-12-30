@@ -1,0 +1,16 @@
+Eden contains or comes with the work of others. Their licences are in the
+folders named here, inside EdenData in your user folder, or on their websites.
+
+Speech recognition  Moonshine           models/sherpa-onnx-moonshine-base-en-.../LICENSE
+Voice               Kokoro 82M          models/kokoro-int8-en-v0_19/LICENSE
+Wake word           icefall KWS         Apache License 2.0
+Speech detection    Silero VAD          MIT License, github.com/snakers4/silero-vad
+Speech engine       sherpa-onnx         Apache License 2.0, github.com/k2-fsa/sherpa-onnx
+Pronunciation       piper-phonemize,    GPL 3.0 or later, github.com/rhasspy/piper-phonemize
+                    eSpeak NG           GPL 3.0 or later, github.com/espeak-ng/espeak-ng
+Working in apps     NVIDIA NOCA         noca/.../LICENSE, NOTICE and THIRD-PARTY.txt
+Typeface            Source Serif 4      SIL Open Font License 1.1
+Window              Tauri and Svelte    MIT License
+
+Because of the pronunciation code, a copy of Eden that is given to others has to
+follow the GPL, version 3 or later, which includes offering its source code.

@@ -1,0 +1,90 @@
+# Eden
+
+An always-on voice assistant for Windows, written in Rust. It listens, holds a spoken
+conversation, has a chat window, looks things up online, acts on this computer,
+remembers what you ask it to, and reminds you.
+
+## Install
+
+Run `EdenData/Eden-Setup.exe`. It installs Eden for the current user, without
+administrator rights, and asks for the folder, a desktop shortcut and whether to start
+with Windows, which the tray menu can change later. Running a newer one updates Eden. The
+first start shows how to add a key and test the microphone.
+Uninstall it from Windows Settings, which asks whether to delete your data too. To build
+the installer:
+
+    node ui/build.mjs
+    cargo build --release -p eden
+    node installer/build.mjs
+
+## Use
+
+Say "Hey Eden", or hold Ctrl+Win+H, and speak. After a reply you can answer for a few
+seconds without the wake word. Say "stop", or call Eden again, to cut it off.
+Ctrl+Win+Shift+H mutes it, which closes the microphone. A gold orb above the taskbar
+shows when it is listening, thinking or speaking.
+
+Click the tray icon, or start Eden again, to open the chat window. Typed and spoken
+messages share the same chats.
+
+Eden needs a free API key: open "API keys" in the window. A Tavily key is
+optional and improves web search, which otherwise uses DuckDuckGo.
+
+- `crates/listen`: microphone, wake word, and recording of one request
+- `crates/speech`: speech recognition (Moonshine) and voice (Kokoro), in a second
+  process that only exists while they are needed
+- `crates/brain`: language models with fallback (Groq, Gemini, local Ollama)
+- `crates/web`: web search, page reading, weather (Open-Meteo, for non-commercial use)
+- `crates/hands`: apps, files, volume, media keys, open windows, and running NOCA
+- `installer`: the NSIS script. Building it needs NSIS in `EdenData/setup/nsis`
+- `app`: the conversation, window, saved chats, memory, reminders, orb, tray icon, sounds, hotkeys, settings
+- `ui`: the window, in Svelte. `node ui/build.mjs` builds it into `app/ui`
+
+Settings, models, the log and build output are in `%USERPROFILE%\EdenData`. Keys are in
+the Windows Credential Manager. Audio stays on this computer and is never saved. The
+text of what you say goes to the language model. Search words go to the search service.
+Chats are saved in `chats.db` in that folder, unless `keep_chats` is off. Memory and
+reminders are in `memory.db`. The whole memory goes to the language model with every request. The log never
+contains what was said. "Backup and about" saves chats, memory and reminders to one
+unencrypted file, and restores them.
+
+Text from web pages cannot give Eden orders: it is marked as information, and Eden only
+opens pages that you or a search named, never addresses inside your own network.
+
+    cargo run --release -p eden
+    cargo test --release --workspace
+    cargo run --release -p eden-listen --example mic -- %USERPROFILE%\EdenData\models
+    cargo run --release -p eden-speech --example roundtrip -- %USERPROFILE%\EdenData\models
+
+The `live` test in `app/src/conversation_tests.rs` runs a whole conversation out loud.
+
+`piper-phonemize`, which works out pronunciation, is GPL-3.0-or-later. That is no
+concern for personal use, but a copy of Eden given to others must follow the GPL.
+
+## What Eden may do
+
+| | Examples |
+|---|---|
+| At once | open an app, a site you named, or a document; find files by name; volume; media keys |
+| After a click | open a program or an address you did not name; work in another app's window |
+| After a second click | press anything there that may send, delete, buy, install or agree |
+| Never | terminals, password managers, system tools, Eden's own window; password fields |
+
+Only a click in Eden's window counts as approval. A spoken yes does not, and no answer
+within two minutes means no. Everything Eden does is listed under "Activity".
+
+Eden remembers something, or sets or cancels a reminder, at once, but asks for a click if it
+has read a web page, a window or file names in the same turn, because the wish could have
+come from there.
+
+Reminders are spoken and shown as a notification. During a call, when another program
+records from a microphone, they are only shown. They cannot wake a sleeping computer, and
+come late if it was asleep or Eden was not running.
+
+Working in other apps needs [NOCA](https://github.com/NVIDIA/NOCA), NVIDIA's Open
+Computer Agent. Unpack its Windows controllers into `EdenData/noca/<version>/`. Eden runs
+only the computer controller, only during a task, reachable only from this computer, and
+reads windows as text, without screenshots. `control_apps = false` in the settings turns
+it off. To try it on a practice window:
+
+    cargo test --release -p eden-hands --test noca -- --ignored

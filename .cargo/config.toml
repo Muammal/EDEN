@@ -1,0 +1,7 @@
+# Build output lives in C:\Users\<you>\EdenData so OneDrive never syncs it.
+[build]
+target-dir = "../../../EdenData/target"
+
+# sherpa-onnx ships its Windows libraries built against the static C runtime.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

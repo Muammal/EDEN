@@ -1,0 +1,6 @@
+/target
+*.log
+.env
+# Built by ui/build.mjs and by Tauri.
+/app/ui
+/app/gen

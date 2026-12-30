@@ -1,0 +1,305 @@
+//! Runs the brain against small stand-in servers on this computer.
+
+use eden_brain::*;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+/// Serves the same response to every request and counts them.
+fn server(response: &'static str) -> (String, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let count = Arc::new(AtomicUsize::new(0));
+    let seen = count.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut request = Vec::new();
+            let mut chunk = [0; 4096];
+            loop {
+                let n = stream.read(&mut chunk).unwrap();
+                request.extend(&chunk[..n]);
+                let text = String::from_utf8_lossy(&request).to_string();
+                let Some((head, body)) = text.split_once("\r\n\r\n") else {
+                    continue;
+                };
+                let length = head
+                    .lines()
+                    .find_map(|l| {
+                        l.to_lowercase()
+                            .strip_prefix("content-length:")?
+                            .trim()
+                            .parse()
+                            .ok()
+                    })
+                    .unwrap_or(0);
+                if body.len() >= length || n == 0 {
+                    break;
+                }
+            }
+            seen.fetch_add(1, Ordering::SeqCst);
+            stream.write_all(response.as_bytes()).unwrap();
+        }
+    });
+    (url, count)
+}
+
+fn provider(name: &str, url: &str) -> Provider {
+    Provider {
+        name: name.into(),
+        url: url.into(),
+        model: "test".into(),
+        key: Some("not-a-real-key".into()),
+        extra: Default::default(),
+        plain_tool_results: false,
+    }
+}
+
+fn ask(brain: &Brain) -> (Outcome, String) {
+    let mut said = String::new();
+    let question = [Message {
+        role: Role::User,
+        text: "hello".into(),
+    }];
+    let outcome = brain.answer(&question, None, &|| false, &mut |t| said.push_str(t));
+    (outcome, said)
+}
+
+const GOOD: &str =
+    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n\
+data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"reasoning\":\"hmm\"}}]}\n\n\
+data: {\"choices\":[{\"delta\":{\"content\":\"Hello \"}}]}\n\n\
+: keep-alive\n\n\
+data: {\"choices\":[{\"delta\":{\"content\":\"there.\"}}]}\n\n\
+data: {\"choices\":[],\"usage\":{}}\n\ndata: [DONE]\n\n";
+const LIMIT: &str =
+    "HTTP/1.1 429 Too Many Requests\r\nretry-after: 60\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+const BAD_KEY: &str =
+    "HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+const BAD_KEY_GOOGLE: &str = "HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n\
+[{\"error\":{\"code\":400,\"message\":\"Please pass a valid API key\"}}]";
+const BROKEN: &str = "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n\
+data: {\"choices\":[{\"delta\":{\"content\":\"Half an\"}}]}\n\ndata: {\"error\":{\"message\":\"overloaded\"}}\n\n";
+
+#[test]
+fn streams_only_the_answer() {
+    let (url, _) = server(GOOD);
+    let (outcome, said) = ask(&Brain::new(vec![provider("A", &url)]));
+    assert!(matches!(outcome, Outcome::Answered(name) if name == "A"));
+    assert_eq!(said, "Hello there.");
+}
+
+#[test]
+fn moves_on_when_a_limit_is_reached_and_leaves_that_provider_alone() {
+    let (limited, tries) = server(LIMIT);
+    let (good, _) = server(GOOD);
+    let brain = Brain::new(vec![provider("A", &limited), provider("B", &good)]);
+    for _ in 0..2 {
+        assert!(matches!(ask(&brain).0, Outcome::Answered(name) if name == "B"));
+    }
+    assert_eq!(tries.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn explains_when_nobody_can_answer() {
+    let (bad, _) = server(BAD_KEY);
+    let brain = Brain::new(vec![
+        provider("A", &bad),
+        provider("B", "http://127.0.0.1:9/v1"),
+    ]);
+    // The second try must still know the reasons, although both are resting.
+    for _ in 0..2 {
+        let Outcome::Failed(why) = ask(&brain).0 else {
+            panic!("should have failed")
+        };
+        assert_eq!(
+            why,
+            [
+                ("A".into(), Failure::KeyRejected),
+                ("B".into(), Failure::Unreachable)
+            ]
+        );
+    }
+}
+
+#[test]
+fn recognises_how_google_refuses_a_key() {
+    let (bad, _) = server(BAD_KEY_GOOGLE);
+    let Outcome::Failed(why) = ask(&Brain::new(vec![provider("A", &bad)])).0 else {
+        panic!("should have failed")
+    };
+    assert_eq!(why, [("A".into(), Failure::KeyRejected)]);
+}
+
+#[test]
+fn never_starts_over_after_speaking() {
+    let (broken, _) = server(BROKEN);
+    let (good, used) = server(GOOD);
+    let (outcome, said) = ask(&Brain::new(vec![
+        provider("A", &broken),
+        provider("B", &good),
+    ]));
+    assert!(matches!(outcome, Outcome::CutShort(..)));
+    assert_eq!((said.as_str(), used.load(Ordering::SeqCst)), ("Half an", 0));
+}
+
+#[test]
+fn stops_when_cancelled() {
+    let (url, _) = server(GOOD);
+    let stop = AtomicBool::new(false);
+    let mut said = String::new();
+    let question = [Message {
+        role: Role::User,
+        text: "hello".into(),
+    }];
+    let outcome = Brain::new(vec![provider("A", &url)]).answer(
+        &question,
+        None,
+        &|| stop.load(Ordering::SeqCst),
+        &mut |t| {
+            said.push_str(t);
+            stop.store(true, Ordering::SeqCst);
+        },
+    );
+    assert!(matches!(outcome, Outcome::Cancelled));
+    assert_eq!(said, "Hello ");
+}
+
+#[test]
+fn checks_keys() {
+    let (good, _) = server("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
+    let (bad, _) = server(BAD_KEY);
+    assert_eq!(check_key(&good, "k"), Ok(()));
+    assert_eq!(check_key(&bad, "k"), Err(Failure::KeyRejected));
+}
+
+/// Reaches the real services with a placeholder for a key, to check addresses and encryption.
+#[test]
+#[ignore]
+fn real_services_answer() {
+    for url in [
+        "https://api.groq.com/openai/v1",
+        "https://generativelanguage.googleapis.com/v1beta/openai",
+    ] {
+        assert_eq!(check_key(url, "x"), Err(Failure::KeyRejected), "{url}");
+    }
+}
+
+/// Plays back the given responses, one per request, and keeps the requests.
+fn script(responses: Vec<String>) -> (String, Arc<Mutex<Vec<serde_json::Value>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let seen: Arc<Mutex<Vec<serde_json::Value>>> = Arc::default();
+    let requests = seen.clone();
+    std::thread::spawn(move || {
+        for response in responses {
+            let (mut stream, _) = listener.accept().unwrap();
+            let (mut data, mut chunk) = (Vec::new(), [0; 4096]);
+            let body = loop {
+                let n = stream.read(&mut chunk).unwrap();
+                data.extend(&chunk[..n]);
+                let text = String::from_utf8_lossy(&data).to_string();
+                if let Some((_, body)) = text.split_once("\r\n\r\n") {
+                    if let Ok(json) = serde_json::from_str(body) {
+                        break json;
+                    }
+                }
+            };
+            requests.lock().unwrap().push(body);
+            stream.write_all(response.as_bytes()).unwrap();
+        }
+    });
+    (url, seen)
+}
+
+fn events(events: &[&str]) -> String {
+    let lines: String = events.iter().map(|e| format!("data: {e}\n\n")).collect();
+    format!("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{lines}data: [DONE]\n\n")
+}
+
+fn text(text: &str) -> String {
+    events(&[&serde_json::json!({"choices":[{"delta":{"content":text}}]}).to_string()])
+}
+
+struct Echo;
+impl Toolbox for Echo {
+    fn definitions(&self) -> serde_json::Value {
+        serde_json::json!([{"type": "function", "function": {"name": "web_search"}}])
+    }
+    fn run(&self, name: &str, arguments: &serde_json::Value) -> String {
+        format!("{name} found {}", arguments["query"])
+    }
+}
+
+fn ask_with_tools(brain: &Brain) -> (Outcome, String) {
+    let mut said = String::new();
+    let question = [Message {
+        role: Role::User,
+        text: "hello".into(),
+    }];
+    let outcome = brain.answer(&question, Some(&Echo), &|| false, &mut |t| said.push_str(t));
+    (outcome, said)
+}
+
+/// A call split over fragments, the way it is streamed.
+fn split_call() -> String {
+    events(&[
+        r#"{"choices":[{"delta":{"content":"Let me check."}}]}"#,
+        r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"web_search","arguments":""}}]}}]}"#,
+        r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"query\":"}}]}}]}"#,
+        r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"rain\"}"}}]}}]}"#,
+        r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
+    ])
+}
+
+#[test]
+fn uses_a_tool_and_answers_from_its_result() {
+    let (url, seen) = script(vec![split_call(), text("It rains.")]);
+    let (outcome, said) = ask_with_tools(&Brain::new(vec![provider("A", &url)]));
+    assert!(matches!(outcome, Outcome::Answered(_)));
+    assert_eq!(said, "Let me check.\n\nIt rains.");
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen[0]["tools"][0]["function"]["name"], "web_search");
+    assert_eq!(seen[1]["messages"][1]["tool_calls"][0]["id"], "c1");
+    assert_eq!(seen[1]["messages"][2]["tool_call_id"], "c1");
+    assert_eq!(
+        seen[1]["messages"][2]["content"],
+        "web_search found \"rain\""
+    );
+}
+
+#[test]
+fn another_provider_can_finish_after_a_tool() {
+    let (first, _) = script(vec![split_call(), LIMIT.into()]);
+    let (second, seen) = script(vec![text("It rains.")]);
+    let mut google = provider("B", &second);
+    google.plain_tool_results = true;
+    let (outcome, _) = ask_with_tools(&Brain::new(vec![provider("A", &first), google]));
+    assert!(matches!(outcome, Outcome::Answered(name) if name == "B"));
+    let messages = seen.lock().unwrap()[0]["messages"].clone();
+    assert_eq!(messages[1]["role"], "user");
+    assert!(messages[1]["content"]
+        .as_str()
+        .unwrap()
+        .contains("found \"rain\""));
+}
+
+#[test]
+fn a_model_without_tools_still_answers() {
+    let refusal = "HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n{\"error\":{\"message\":\"llama2 does not support tools\"}}";
+    let (url, seen) = script(vec![refusal.into(), text("Hello.")]);
+    let (outcome, said) = ask_with_tools(&Brain::new(vec![provider("A", &url)]));
+    assert!(matches!(outcome, Outcome::Answered(_)) && said == "Hello.");
+    assert!(seen.lock().unwrap()[1].get("tools").is_none());
+}
+
+#[test]
+fn stops_using_tools_after_a_few_rounds() {
+    let mut answers = vec![split_call(); 4];
+    answers.push(text("Enough."));
+    let (url, seen) = script(answers);
+    let (_, said) = ask_with_tools(&Brain::new(vec![provider("A", &url)]));
+    assert!(said.ends_with("Enough."));
+    assert!(seen.lock().unwrap()[4].get("tools").is_none());
+}
