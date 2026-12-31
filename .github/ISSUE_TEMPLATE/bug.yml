@@ -1,0 +1,33 @@
+name: Something does not work
+description: Eden did something wrong, or nothing at all
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Issues are public. Please leave out keys, addresses of calendars and anything private.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did or said, what Eden did, and what you expected.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version of Eden
+      description: In the settings, under "Backup and about".
+      placeholder: 1.0.0
+    validations:
+      required: true
+  - type: dropdown
+    id: part
+    attributes:
+      label: Which part?
+      options: [Hearing or speaking, Answers and language models, Web search, Calendar or reminders or notes, Connectors, Claude, Apps and files, Setup, The window, Something else]
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: The last lines of eden.log in the folder EdenData. It never contains what you said.
+      render: text
