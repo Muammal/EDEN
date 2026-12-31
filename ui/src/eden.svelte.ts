@@ -26,7 +26,7 @@ type Show =
   | { kind: "delta"; text: string }
   | { kind: "step"; step: Step }
   | { kind: "sources"; sources: Source[] }
-  | { kind: "ask"; id: number; question: Question }
+  | { kind: "ask"; id: number; question: Question; number: number | null }
   | { kind: "settled" }
   | { kind: "done" }
   | { kind: "notice"; text: string; needs_key: boolean }
@@ -41,8 +41,8 @@ export const eden = $state({
   answer: null as string | null,
   sources: [] as Source[],
   step: "",
-  /** What Eden may only do after a click. */
-  ask: null as { id: number; question: Question } | null,
+  /** What Eden may only do once the user allows it. With a number, "allow" and the number may be said instead of clicking. */
+  ask: null as { id: number; question: Question; number: number | null } | null,
   notice: null as { text: string; needsKey: boolean } | null,
   look: "waiting" as Look,
   status: "",
@@ -133,7 +133,7 @@ function receive(show: Show) {
       eden.sources = show.sources;
       break;
     case "ask":
-      eden.ask = { id: show.id, question: show.question };
+      eden.ask = { id: show.id, question: show.question, number: show.number };
       eden.view = "chat";
       break;
     case "settled":

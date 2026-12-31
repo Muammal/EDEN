@@ -9,8 +9,8 @@ use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
-    IsWindowVisible,
+    EnumChildWindows, EnumWindows, GetClassNameW, GetWindowTextW, GetWindowThreadProcessId,
+    IsIconic, IsWindowVisible,
 };
 
 /// Never controlled, not even with approval. A terminal can do anything, and
@@ -60,6 +60,7 @@ pub struct Window {
     /// Shares its process with windows of other apps.
     pub shared: bool,
     pub minimized: bool,
+    handle: isize,
 }
 
 impl Window {
@@ -70,6 +71,35 @@ impl Window {
         } else {
             &self.program
         }
+    }
+
+    /// What to call it aloud: "Notepad" for "letter.txt - Notepad".
+    pub fn spoken(&self) -> String {
+        let name = self
+            .title
+            .rsplit(['-', '–', '—'])
+            .next()
+            .unwrap_or_default();
+        let name = if self.shared { &self.title } else { name };
+        // Edge has an invisible character in its name.
+        let visible = name.trim().chars().filter(|c| *c != '\u{200b}');
+        visible.take(40).collect()
+    }
+
+    pub(crate) fn hwnd(&self) -> HWND {
+        HWND(self.handle as *mut c_void)
+    }
+
+    /// The desktop itself is a window too.
+    pub(crate) fn desktop(&self) -> bool {
+        self.program == "explorer" && self.title == "Program Manager"
+    }
+
+    pub(crate) fn browser(&self) -> bool {
+        const KNOWN: [&str; 7] = [
+            "chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "arc",
+        ];
+        KNOWN.contains(&self.program.as_str()) || class(self.hwnd()).starts_with("Chrome_")
     }
 
     pub fn off_limits(&self) -> bool {
@@ -119,7 +149,7 @@ pub fn find(name: &str) -> Option<Window> {
     (!fitting.is_empty()).then(|| fitting.swap_remove(exact))
 }
 
-fn describe(window: HWND) -> Option<Window> {
+pub(crate) fn describe(window: HWND) -> Option<Window> {
     // SAFETY: a handle that has become invalid only makes these calls fail.
     unsafe {
         if !IsWindowVisible(window).as_bool() {
@@ -152,8 +182,16 @@ fn describe(window: HWND) -> Option<Window> {
             pid,
             shared,
             minimized: IsIconic(window).as_bool(),
+            handle: window.0 as isize,
         })
     }
+}
+
+fn class(window: HWND) -> String {
+    let mut text = [0u16; 100];
+    // SAFETY: the buffer outlives the call.
+    let length = unsafe { GetClassNameW(window, &mut text) } as usize;
+    String::from_utf16_lossy(&text[..length])
 }
 
 fn process(window: HWND) -> u32 {
@@ -211,6 +249,7 @@ mod tests {
             pid: 1,
             shared: false,
             minimized: false,
+            handle: 0,
         }
     }
 
@@ -221,6 +260,18 @@ mod tests {
             assert!(edge.fits(&words(name)), "{name}");
         }
         assert!(!edge.fits(&words("notepad")));
+    }
+
+    #[test]
+    fn a_window_is_called_by_its_app() {
+        for (title, spoken) in [
+            ("letter.txt - Notepad", "Notepad"),
+            ("News - Personal - Microsoft\u{200b} Edge", "Microsoft Edge"),
+            ("Mail — Mozilla Firefox", "Mozilla Firefox"),
+            ("Paint", "Paint"),
+        ] {
+            assert_eq!(window(title, "x").spoken(), spoken);
+        }
     }
 
     #[test]

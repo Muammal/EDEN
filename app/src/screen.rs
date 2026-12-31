@@ -12,13 +12,18 @@ const VIEW_CHARS: usize = 5000;
 /// NOCA forgets a view after 30 seconds.
 const FRESH: Duration = Duration::from_secs(20);
 
-/// Something only the user can decide, with a click.
+/// Something only the user can decide.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Question {
     pub title: String,
     pub detail: String,
     pub note: String,
     pub yes: String,
+    /// How Eden asks this aloud. If it is empty, only a click counts: for what
+    /// may send, delete, buy or install something, and once text that others
+    /// wrote may be behind it.
+    #[serde(skip)]
+    pub aloud: String,
 }
 
 /// Asks the language model for its next step, given the functions it may call.
@@ -154,6 +159,7 @@ finish. Repeat it only if the task needs it more than once.)"
                     },
                     note: "Check the window first. This may not be possible to undo.".into(),
                     yes: "Allow".into(),
+                    aloud: String::new(),
                 };
                 if !(self.allowed)(question) {
                     (self.note)(

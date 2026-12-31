@@ -3,26 +3,19 @@
 //! It is drawn by hand, so talking to Eden never has to load the chat window.
 //! Clicks go through it.
 
+use crate::canvas::Canvas;
+use crate::pointer;
 use crate::sun::Sun;
 use crate::tray::Look;
 use eden_listen::Level;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 use windows::core::{w, Result, BOOL};
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
-use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, SelectObject, AC_SRC_ALPHA,
-    AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC,
-    HGDIOBJ,
-};
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::Foundation::{POINT, RECT, SIZE};
 use windows::Win32::UI::HiDpi::GetDpiForSystem;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetForegroundWindow,
-    GetWindowThreadProcessId, PeekMessageW, RegisterClassW, ShowWindow, SystemParametersInfoW,
-    UpdateLayeredWindow, MSG, PM_REMOVE, SPI_GETCLIENTAREAANIMATION, SPI_GETWORKAREA,
-    SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, ULW_ALPHA, WNDCLASSW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    GetForegroundWindow, GetWindowThreadProcessId, SystemParametersInfoW,
+    SPI_GETCLIENTAREAANIMATION, SPI_GETWORKAREA, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
 };
 
 const FRAME: Duration = Duration::from_millis(33);
@@ -37,8 +30,8 @@ const TOP: f32 = 12.0;
 const SUN: f32 = 32.0;
 const BARS: [f32; 9] = [0.4, 0.75, 1.0, 0.55, 0.9, 0.65, 1.0, 0.45, 0.7];
 
-const NIGHT: [f32; 3] = [18.0, 17.0, 10.0];
-const GOLD: [f32; 3] = [249.0, 193.0, 6.0];
+pub const NIGHT: [f32; 3] = [18.0, 17.0, 10.0];
+pub const GOLD: [f32; 3] = [249.0, 193.0, 6.0];
 
 #[derive(Clone)]
 pub struct Island(Sender<Option<Look>>);
@@ -72,7 +65,7 @@ fn run(rx: Receiver<Option<Look>>, level: Level) {
 }
 
 /// How far a movement has come, by the identity's curve (.2, .9, .25, 1.06).
-fn ease(t: f32) -> f32 {
+pub fn ease(t: f32) -> f32 {
     if t >= 1.0 {
         return 1.0;
     }
@@ -129,7 +122,7 @@ fn at_home() -> bool {
 }
 
 /// Has the user left animations on in Windows?
-fn animations() -> bool {
+pub fn animations() -> bool {
     let mut on = BOOL(1);
     // SAFETY: the setting is written into `on`.
     let _ = unsafe {
@@ -145,7 +138,10 @@ fn animations() -> bool {
 
 /// Animates until Eden is idle again. The window exists only during this call.
 fn appear(rx: &Receiver<Option<Look>>, mut look: Look, level: &Level) -> Result<()> {
-    let mut window = Window::new()?;
+    let place = Layout::new();
+    let mut window = Canvas::new(w!("EdenIsland"), place.at, place.size)?;
+    let pixel = 1.0 / place.scale;
+    let middle = place.size.cx as f32 / 2.0;
     let lively = animations();
     let start = Instant::now();
     let mut sun = Sun::still(Look::Waiting);
@@ -169,7 +165,7 @@ fn appear(rx: &Receiver<Option<Look>>, mut look: Look, level: &Level) -> Result<
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
         }
         let now = start.elapsed().as_secs_f32();
-        let away = leaving || at_home();
+        let away = leaving || at_home() || pointer::busy();
         down.aim(if away { 0.0 } else { 1.0 }, now);
         wide.aim(if look == Look::Listening { 1.0 } else { 0.0 }, now);
         if !lively {
@@ -187,12 +183,15 @@ fn appear(rx: &Receiver<Option<Look>>, mut look: Look, level: &Level) -> Result<
             sun = Sun::still(look);
         }
         let time = if lively { now } else { 0.0 };
-        window.draw(&Picture {
+        let picture = Picture {
             sun: &sun,
             down: down.at(now),
             wide: wide.at(now),
             time,
             loudness,
+        };
+        window.draw(place.at, |x, y| {
+            picture.at((x - middle) * pixel, y * pixel, pixel)
         })?;
     }
 }
@@ -236,160 +235,46 @@ impl Picture<'_> {
     }
 }
 
-struct Window {
-    window: HWND,
-    dc: HDC,
-    bitmap: HBITMAP,
-    before: HGDIOBJ,
-    pixels: *mut u32,
+/// The size of the window and its place, and how large everything is drawn.
+struct Layout {
+    at: POINT,
     size: SIZE,
     scale: f32,
-    at: POINT,
 }
 
-impl Window {
-    fn new() -> Result<Self> {
-        // SAFETY: plain window and bitmap creation; everything is released in `drop`.
-        unsafe {
-            let instance = GetModuleHandleW(None)?;
-            let class = w!("EdenIsland");
-            // Fails harmlessly from the second time on, when the class exists.
-            RegisterClassW(&WNDCLASSW {
-                lpfnWndProc: Some(on_message),
-                hInstance: instance.into(),
-                lpszClassName: class,
-                ..Default::default()
-            });
-            let scale = GetDpiForSystem() as f32 / 96.0;
-            let size = SIZE {
-                cx: (WIDTH * scale) as i32,
-                // The curve goes a little too far before it settles.
-                cy: ((TOP + HEIGHT + 6.0) * scale) as i32,
-            };
+impl Layout {
+    fn new() -> Self {
+        // SAFETY: only asks; the area is written into `area`.
+        let (scale, area) = unsafe {
             let mut area = RECT::default();
-            SystemParametersInfoW(
+            let _ = SystemParametersInfoW(
                 SPI_GETWORKAREA,
                 0,
                 Some((&raw mut area).cast()),
                 SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
-            )?;
-            let at = POINT {
-                x: (area.left + area.right - size.cx) / 2,
-                y: area.top,
-            };
-            let window = CreateWindowExW(
-                WS_EX_LAYERED
-                    | WS_EX_TOPMOST
-                    | WS_EX_TRANSPARENT
-                    | WS_EX_NOACTIVATE
-                    | WS_EX_TOOLWINDOW,
-                class,
-                w!("Eden"),
-                WS_POPUP,
-                at.x,
-                at.y,
-                size.cx,
-                size.cy,
-                None,
-                None,
-                Some(instance.into()),
-                None,
-            )?;
-            let dc = CreateCompatibleDC(None);
-            let info = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER {
-                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: size.cx,
-                    biHeight: -size.cy,
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
-            let mut pixels = std::ptr::null_mut();
-            let bitmap =
-                match CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut pixels, None, 0) {
-                    Ok(bitmap) => bitmap,
-                    Err(error) => {
-                        let _ = DeleteDC(dc);
-                        let _ = DestroyWindow(window);
-                        return Err(error);
-                    }
-                };
-            let before = SelectObject(dc, bitmap.into());
-            let _ = ShowWindow(window, SW_SHOWNOACTIVATE);
-            Ok(Self {
-                window,
-                dc,
-                bitmap,
-                before,
-                pixels: pixels.cast(),
-                size,
-                scale,
-                at,
-            })
-        }
-    }
-
-    fn draw(&mut self, picture: &Picture) -> Result<()> {
-        let (wide, high) = (self.size.cx as usize, self.size.cy as usize);
-        // SAFETY: the bitmap holds exactly this many 32-bit pixels and lives as
-        // long as `self`.
-        let pixels = unsafe { std::slice::from_raw_parts_mut(self.pixels, wide * high) };
-        let pixel = 1.0 / self.scale;
-        for (i, out) in pixels.iter_mut().enumerate() {
-            let x = ((i % wide) as f32 + 0.5 - wide as f32 / 2.0) * pixel;
-            let y = ((i / wide) as f32 + 0.5) * pixel;
-            let [r, g, b, a] = picture.at(x, y, pixel);
-            // Windows wants colours that are already multiplied by the opacity.
-            let part = |c: f32| (c * a).clamp(0.0, 255.0) as u32;
-            *out = (part(255.0) << 24) | (part(r) << 16) | (part(g) << 8) | part(b);
-        }
-        let blend = BLENDFUNCTION {
-            BlendOp: AC_SRC_OVER as u8,
-            SourceConstantAlpha: 255,
-            AlphaFormat: AC_SRC_ALPHA as u8,
-            ..Default::default()
+            );
+            (GetDpiForSystem() as f32 / 96.0, area)
         };
-        // SAFETY: all handles belong to `self`, and the message loop runs on the
-        // thread that created the window.
-        unsafe {
-            UpdateLayeredWindow(
-                self.window,
-                None,
-                Some(&self.at),
-                Some(&self.size),
-                Some(self.dc),
-                Some(&POINT::default()),
-                COLORREF(0),
-                Some(&blend),
-                ULW_ALPHA,
-            )?;
-            let mut message = MSG::default();
-            while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
-                DispatchMessageW(&message);
-            }
-        }
-        Ok(())
+        let size = SIZE {
+            cx: (WIDTH * scale) as i32,
+            // The curve goes a little too far before it settles.
+            cy: ((TOP + HEIGHT + 6.0) * scale) as i32,
+        };
+        let at = POINT {
+            x: (area.left + area.right - size.cx) / 2,
+            y: area.top,
+        };
+        Self { at, size, scale }
     }
 }
 
-impl Drop for Window {
-    fn drop(&mut self) {
-        // SAFETY: releases what `new` created, in reverse order.
-        unsafe {
-            SelectObject(self.dc, self.before);
-            let _ = DeleteObject(self.bitmap.into());
-            let _ = DeleteDC(self.dc);
-            let _ = DestroyWindow(self.window);
-        }
-    }
-}
-
-extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    // SAFETY: passes the arguments on unchanged.
-    unsafe { DefWindowProcW(window, message, w, l) }
+/// The middle of the sun when it is alone in the island.
+pub fn home() -> (f32, f32) {
+    let Layout { at, size, scale } = Layout::new();
+    (
+        at.x as f32 + size.cx as f32 / 2.0,
+        at.y as f32 + (TOP + HEIGHT / 2.0) * scale,
+    )
 }
 
 #[cfg(test)]

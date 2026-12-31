@@ -113,6 +113,7 @@ Section "Eden" Main
   !insertmacro CloseEden "$INSTDIR\eden.new.exe"
   Rename "$INSTDIR\eden.new.exe" "$INSTDIR\eden.exe"
   File "${REPO}\installer\THIRD-PARTY.txt"
+  File "/oname=LICENSE.txt" "${REPO}\LICENSE"
 
   SetDetailsPrint textonly
   DetailPrint "Copying my hearing and my voice. This takes a few minutes."
@@ -395,6 +396,7 @@ Section "Uninstall"
   !insertmacro CloseEden "$INSTDIR\eden.exe"
   Delete "$INSTDIR\eden.new.exe"
   Delete "$INSTDIR\THIRD-PARTY.txt"
+  Delete "$INSTDIR\LICENSE.txt"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
   Delete "$SMPROGRAMS\Eden.lnk"

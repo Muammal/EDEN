@@ -3,12 +3,15 @@
 
 pub mod apps;
 pub mod files;
+pub mod front;
 pub mod noca;
 pub mod sound;
+pub mod spot;
 pub mod windows_open;
 
 use anyhow::{bail, Result};
 use windows::core::{w, HSTRING};
+use windows::Win32::Security::Cryptography::{BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG};
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -51,6 +54,14 @@ pub fn open(target: &str) -> Result<()> {
         bail!("Windows could not open it");
     }
     Ok(())
+}
+
+/// A number that nobody can guess, from 0 up to but not including `limit`.
+pub fn random_below(limit: u32) -> Result<u32> {
+    let mut bytes = [0u8; 8];
+    // SAFETY: fills exactly the given buffer.
+    unsafe { BCryptGenRandom(None, &mut bytes, BCRYPT_USE_SYSTEM_PREFERRED_RNG).ok()? };
+    Ok((u64::from_le_bytes(bytes) % u64::from(limit)) as u32)
 }
 
 /// Lower case, with everything but letters and digits turned into spaces.

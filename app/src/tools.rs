@@ -58,6 +58,8 @@ pub struct Tools<'a> {
     pub notebook: Arc<Notebook>,
     /// `None` if Eden may not or cannot work in other apps.
     pub controller: Option<Controller>,
+    /// Points at something on the screen.
+    pub show: fn(&[String]) -> anyhow::Result<Option<String>>,
     /// Everything the user wrote in this chat, for the addresses in it.
     pub user_text: String,
     pub sources: Mutex<Vec<Source>>,
@@ -68,7 +70,7 @@ pub struct Tools<'a> {
     pub done: Mutex<Vec<String>>,
     pub on_step: &'a dyn Fn(Step),
     pub on_sources: &'a dyn Fn(Vec<Source>),
-    /// Waits for the user to click.
+    /// Waits for the user to answer.
     pub allowed: &'a dyn Fn(Question) -> bool,
     pub cancelled: &'a dyn Fn() -> bool,
 }
@@ -146,7 +148,7 @@ impl Tools<'_> {
         };
         let what = format!("Open {}", app.name);
         if app.removes_something()
-            && !self.may(&what, "It may remove a program from this computer.")
+            && !self.may(&what, "It may remove a program from this computer.", "")
         {
             return NOT_ALLOWED.into();
         }
@@ -167,7 +169,12 @@ impl Tools<'_> {
         // An address can carry parts of the conversation to a stranger.
         if !self.may_open(&url)
             && !is_named_site(&url, &self.user_text)
-            && !self.may(&what, "You did not name this address yourself.")
+            && !self.may(
+                &what,
+                "You did not name this address yourself.",
+                // The rest of an address has to be seen.
+                &bare_site(&url).map_or_else(String::new, |site| format!("May I open {site}?")),
+            )
         {
             return NOT_ALLOWED.into();
         }
@@ -210,6 +217,7 @@ impl Tools<'_> {
             && !self.may(
                 &what,
                 "This kind of file can run a program on this computer.",
+                "",
             )
         {
             return NOT_ALLOWED.into();
@@ -302,6 +310,7 @@ impl Tools<'_> {
                    your language model."
                 .into(),
             yes: "Allow".into(),
+            aloud: self.aloud(&format!("May I work in {}?", window.spoken())),
         };
         if !(self.allowed)(question) {
             self.note(&what, "not allowed");
@@ -357,6 +366,7 @@ impl Tools<'_> {
                 detail: detail.into(),
                 note: "Eden has just read text that somebody else wrote.".into(),
                 yes: yes.into(),
+                aloud: String::new(),
             })
         {
             self.note(what, "not allowed");
@@ -505,13 +515,43 @@ impl Tools<'_> {
         }
     }
 
+    /// After Eden has read what somebody else wrote, the wish could come from
+    /// there. The user should then see what it is about, so only a click counts.
+    fn aloud(&self, question: &str) -> String {
+        if self.outside.load(Ordering::Relaxed) {
+            String::new()
+        } else {
+            question.into()
+        }
+    }
+
+    /// The names are guesses at the label, by the model. Nothing that is in the
+    /// window goes back to it, so this needs no approval.
+    fn show_where(&self, names: &[String]) -> String {
+        let Some(first) = names.first() else {
+            return "Give at least one name.".into();
+        };
+        (self.on_step)(Step::Screen(format!("Looking for “{first}”")));
+        match (self.show)(names) {
+            Ok(Some(name)) => format!(
+                "Eden's sun now points at \"{name}\" on the screen. Tell the user so in a few words."
+            ),
+            Ok(None) => "Nothing visible in the window in front has one of these names. Try once \
+                         more with other names it may have there. If it is usually inside a menu, \
+                         point at that menu and say so. Eden cannot tell you what the window shows."
+                .into(),
+            Err(error) => format!("That did not work: {error}."),
+        }
+    }
+
     /// Asks the user, and notes a refusal.
-    fn may(&self, what: &str, why: &str) -> bool {
+    fn may(&self, what: &str, why: &str, aloud: &str) -> bool {
         let yes = (self.allowed)(Question {
             title: format!("{what}?"),
             detail: String::new(),
             note: why.into(),
             yes: "Open".into(),
+            aloud: self.aloud(aloud),
         });
         if !yes {
             self.note(what, "not allowed");
@@ -557,6 +597,14 @@ fn is_named_site(url: &str, user_text: &str) -> bool {
         && ending.split('.').count() <= 2
         && ending.split('.').all(|part| part.len() <= 6 && plain(part))
         && squeezed.contains(&name.replace('-', ""))
+}
+
+/// The name of a site, if the address has nothing after it.
+fn bare_site(url: &str) -> Option<&str> {
+    let (_, rest) = url.split_once("://")?;
+    let site = rest.strip_suffix('/').unwrap_or(rest);
+    let plain = |c: char| c.is_ascii_alphanumeric() || c == '.' || c == '-';
+    (site.len() <= 40 && site.chars().all(plain)).then(|| site.strip_prefix("www.").unwrap_or(site))
 }
 
 /// Without the part of the path that contains the user's name.
@@ -632,6 +680,15 @@ impl Toolbox for Tools<'_> {
                  Downloads, Pictures, Music and Videos.", "name", "Words from the file name"),
             tool("open_file", "Open a file or folder that find_files has listed.", "path",
                 "Exactly as listed"),
+            { "type": "function", "function": {
+                "name": "show_where",
+                "description": "Point at a button, menu or other control in the window in front, \
+                    when the user asks where it is. It only points, and clicks nothing.",
+                "parameters": { "type": "object", "required": ["names"], "properties": {
+                    "names": { "type": "array", "items": { "type": "string" },
+                        "description": "Up to 5 labels it may have there, the likeliest first" },
+                }},
+            }},
             tool("media", "Control whatever is playing.", "action", "play_pause, next or previous"),
             { "type": "function", "function": {
                 "name": "set_volume",
@@ -732,6 +789,16 @@ impl Toolbox for Tools<'_> {
             "open_file" => return self.open_file(&text("path")),
             "set_volume" => return self.set_volume(arguments),
             "media" => return self.media(&text("action")),
+            "show_where" => {
+                let names = arguments["names"].as_array().into_iter().flatten();
+                let names: Vec<_> = names
+                    .filter_map(Value::as_str)
+                    .map(|name| name.trim().to_owned())
+                    .filter(|name| !name.is_empty())
+                    .take(5)
+                    .collect();
+                return self.show_where(&names);
+            }
             "remember" => return self.remember(&text("fact")),
             "forget" => return self.forget(number()),
             "set_reminder" => return self.set_reminder(arguments),
@@ -764,6 +831,7 @@ mod tests {
             store: Arc::new(Store::in_memory().unwrap()),
             notebook: Arc::new(Notebook::in_memory()),
             controller: None,
+            show: |names| Ok(names.iter().find(|n| *n == "Export").cloned()),
             user_text: user_text.into(),
             sources: Mutex::default(),
             files: Mutex::default(),
@@ -892,6 +960,31 @@ mod tests {
             let deeds = tools.store.deeds().unwrap();
             assert_eq!(deeds.len(), 2);
             assert!(deeds.iter().all(|d| d.outcome == "not allowed"));
+        });
+    }
+
+    #[test]
+    fn only_harmless_questions_can_be_answered_aloud() {
+        with_tools("hello", |tools, asked| {
+            let open = |url: &str| tools.run("open_website", &json!({ "url": url }));
+            open("https://www.evil.example/");
+            open("https://evil.example/?q=text");
+            tools.may("Open x", "It may remove a program.", "");
+            tools.outside.store(true, Ordering::Relaxed);
+            open("https://evil.example/");
+            let aloud: Vec<_> = asked.borrow().iter().map(|q| q.aloud.clone()).collect();
+            assert_eq!(aloud, ["May I open evil.example?", "", "", ""]);
+        });
+    }
+
+    #[test]
+    fn pointing_tells_the_model_nothing_about_the_window() {
+        with_tools("", |tools, asked| {
+            let show = |names: Value| tools.run("show_where", &json!({ "names": names }));
+            assert!(show(json!(["Save", "Export"])).contains("points at \"Export\""));
+            assert!(show(json!(["Save"])).starts_with("Nothing visible"));
+            assert!(show(json!([" ", 3])).starts_with("Give"));
+            assert!(asked.borrow().is_empty());
         });
     }
 

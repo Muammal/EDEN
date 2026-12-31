@@ -1,12 +1,15 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod backup;
+mod canvas;
 mod clock;
 mod conversation;
 mod dialog;
+mod direct;
 mod island;
 mod keys;
 mod notebook;
+mod pointer;
 mod screen;
 mod settings;
 mod sounds;
@@ -16,6 +19,7 @@ mod sun;
 mod toast;
 mod tools;
 mod tray;
+mod understand;
 mod window;
 
 use conversation::{Input, Show, Speech, World};
@@ -233,6 +237,10 @@ fn start(app: &AppHandle) -> anyhow::Result<()> {
                     program,
                     data: data.clone(),
                 }),
+            direct: conversation::Direct {
+                act: direct::act,
+                show: pointer::show,
+            },
         },
         Brain::new(keys::providers(&settings)),
         keys::web(),

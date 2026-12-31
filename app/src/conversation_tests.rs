@@ -44,7 +44,7 @@ impl World for Stage {
             Show::Request { text, .. } => self.note(format!("request {text}")),
             Show::Notice { needs_key, .. } => self.note(format!("notice {needs_key}")),
             Show::Done => self.note("done".into()),
-            Show::Ask { id, question } => self.note(format!("ask {id} {}", question.title)),
+            Show::Ask { id, question, .. } => self.note(format!("ask {id} {}", question.title)),
             Show::Settled => self.note("settled".into()),
             Show::Step { step } => self.note(format!("{step:?}")),
             _ => {}
@@ -79,6 +79,15 @@ impl World for Stage {
     }
 }
 
+const DIRECT: Direct = Direct {
+    act: |quick| match quick {
+        Quick::Back => anyhow::bail!("there is no window in front"),
+        Quick::Screenshot => Ok("Saved.".into()),
+        _ => Ok(String::new()),
+    },
+    show: |names| Ok(names.iter().find(|n| *n == "export").cloned()),
+};
+
 fn setup() -> (Conversation<Stage>, Stage, Receiver<Input>) {
     let stage = Stage::default();
     let (tx, rx) = channel();
@@ -90,6 +99,7 @@ fn setup() -> (Conversation<Stage>, Stage, Receiver<Input>) {
         home: String::new(),
         speak_reminders: true,
         controller: None,
+        direct: DIRECT,
     };
     (
         Conversation::new(
@@ -259,19 +269,6 @@ fn gate_only_swallows_ignore() {
     assert_eq!(run(&["[Ignore]", " "]), (String::new(), true));
     assert_eq!(run(&["It", " is", " five."]), ("It is five.".into(), false));
     assert_eq!(run(&["[i"]), ("[i".into(), false));
-}
-
-#[test]
-fn recognises_stop() {
-    for t in [
-        "Stop.",
-        "Hey Eden, stop!",
-        "Never mind.",
-        "That's all, please.",
-    ] {
-        assert!(means_stop(t), "{t}");
-    }
-    assert!(!means_stop("Stop the music in ten minutes."));
 }
 
 #[test]
@@ -450,6 +447,7 @@ fn live() {
         home: String::new(),
         speak_reminders: true,
         controller: None,
+        direct: DIRECT,
     };
     let tx = start(
         Live(Instant::now(), looks),
@@ -499,12 +497,17 @@ fn sherpa_wave(path: &std::path::Path) -> Vec<f32> {
 }
 
 fn ask(c: &mut Conversation<Stage>, title: &str) -> Receiver<bool> {
+    ask_aloud(c, title, "")
+}
+
+fn ask_aloud(c: &mut Conversation<Stage>, title: &str, aloud: &str) -> Receiver<bool> {
     let (answer, answered) = channel();
     let question = Question {
         title: title.into(),
         detail: String::new(),
         note: String::new(),
         yes: "Allow".into(),
+        aloud: aloud.into(),
     };
     c.handle(Input::Ask(c.turn, question, answer));
     answered
@@ -708,4 +711,203 @@ fn listens_again_and_then_says_that_it_understood_nothing() {
     stage.take();
     from_worker(&mut c, FromWorker::Text(String::new()));
     assert_eq!(stage.take(), ["look Waiting"]);
+}
+
+/// Eden has asked by voice whether it may work in Notepad.
+fn asking_by_voice(c: &mut Conversation<Stage>, stage: &Stage) -> (Receiver<bool>, u32) {
+    c.handle(Input::Ear(Event::Listening(Trigger::WakeWord)));
+    c.handle(Input::Ear(Event::Heard(Trigger::WakeWord, vec![0.0; 10])));
+    c.request = "write hello in Notepad".into();
+    c.recognising = None;
+    stage.take();
+    let answered = ask_aloud(c, "Work?", "May I work in Notepad?");
+    let number = c.pending.as_ref().unwrap().number.unwrap();
+    assert!((21..100).contains(&number) && number % 10 != 0);
+    assert!(stage.take().contains(&format!(
+        "1 speak May I work in Notepad? If so, say allow and the number {number}."
+    )));
+    finish_asking(c, stage);
+    (answered, number)
+}
+
+fn finish_asking(c: &mut Conversation<Stage>, stage: &Stage) {
+    from_worker(c, FromWorker::Playing { headphones: true });
+    c.on_time();
+    assert_eq!(stage.take(), ["look Speaking"], "the microphone is closed");
+    from_worker(c, FromWorker::Spoken);
+    assert!(c.next_check() <= ECHO);
+    c.on_time();
+    assert_eq!(stage.take(), ["look Asking"], "Eden still echoes");
+    std::thread::sleep(ECHO);
+    c.on_time();
+    assert_eq!(stage.take(), ["expect Answer"]);
+}
+
+fn hear(c: &mut Conversation<Stage>, trigger: Trigger, text: &str) {
+    c.handle(Input::Ear(Event::Listening(trigger)));
+    c.handle(Input::Ear(Event::Heard(trigger, vec![0.0; 10])));
+    from_worker(c, FromWorker::Text(text.into()));
+}
+
+#[test]
+fn allow_and_the_number_counts_as_a_click() {
+    let (mut c, stage, _rx) = setup();
+    let (answered, number) = asking_by_voice(&mut c, &stage);
+    // Talk in the room, or in a video.
+    for text in ["Allow notifications?", "And then she said allow it.", ""] {
+        hear(&mut c, Trigger::Answer, text);
+        assert_eq!(stage.take(), ["1 transcribe 10", "expect Answer"], "{text}");
+    }
+    assert!(answered.try_recv().is_err());
+    hear(&mut c, Trigger::Answer, &format!("Allow {number}."));
+    assert_eq!(answered.try_recv(), Ok(true));
+    assert_eq!(
+        stage.take(),
+        ["1 transcribe 10", "Cancel", "settled", "look Thinking"]
+    );
+    // Nothing of it went into the chat, and what is heard late changes nothing.
+    assert_eq!(c.request, "write hello in Notepad");
+    c.handle(Input::Ear(Event::Listening(Trigger::Answer)));
+    c.handle(Input::Ear(Event::Heard(Trigger::Answer, vec![0.0; 10])));
+    assert!(stage.take().is_empty());
+}
+
+#[test]
+fn a_plain_yes_is_not_enough_and_a_no_is() {
+    let (mut c, stage, _rx) = setup();
+    let (answered, number) = asking_by_voice(&mut c, &stage);
+    hear(&mut c, Trigger::Answer, "Yes.");
+    assert_eq!(
+        stage.take(),
+        [
+            "1 transcribe 10".to_owned(),
+            format!("1 speak I need the number too. Say allow and the number {number}."),
+        ]
+    );
+    finish_asking(&mut c, &stage);
+    // Eden says so only once, so that a video cannot keep it talking.
+    hear(&mut c, Trigger::Answer, "Okay.");
+    assert_eq!(stage.take(), ["1 transcribe 10", "expect Answer"]);
+    // Calling Eden to answer works too.
+    hear(&mut c, Trigger::WakeWord, "No, thanks.");
+    assert_eq!(answered.try_recv(), Ok(false));
+}
+
+#[test]
+fn three_wrong_numbers_are_a_no() {
+    let (mut c, stage, _rx) = setup();
+    let (answered, number) = asking_by_voice(&mut c, &stage);
+    for guess in 1..=3 {
+        assert!(answered.try_recv().is_err());
+        hear(&mut c, Trigger::Answer, &format!("Allow {}", number % 10));
+        if guess < 3 {
+            stage.take();
+            finish_asking(&mut c, &stage);
+        }
+    }
+    assert_eq!(answered.try_recv(), Ok(false));
+    assert!(stage.take().join(" ").contains("three times"));
+}
+
+#[test]
+fn another_request_ends_the_question() {
+    let (mut c, stage, _rx) = setup();
+    let (answered, _) = asking_by_voice(&mut c, &stage);
+    hear(&mut c, Trigger::Hotkey, "What time is it?");
+    assert!(answered.recv().is_err() && c.pending.is_none());
+    assert!(stage
+        .take()
+        .contains(&"request What time is it?".to_owned()));
+}
+
+#[test]
+fn some_questions_have_no_number() {
+    let (mut c, stage, _rx) = setup();
+    answering(&mut c, "send it", &[]);
+    // What sends, deletes or buys something has no spoken question.
+    ask(&mut c, "Send?");
+    assert_eq!(c.pending.as_ref().unwrap().number, None);
+    from_worker(&mut c, FromWorker::Spoken);
+    stage.take();
+    std::thread::sleep(ECHO);
+    c.on_time();
+    assert!(stage.take().is_empty(), "the microphone stays closed");
+    // Nobody can answer by voice while the microphone is off, or while typing.
+    c.muted = true;
+    ask_aloud(&mut c, "Work?", "May I?");
+    assert_eq!(c.pending.as_ref().unwrap().number, None);
+    (c.muted, c.typed) = (false, true);
+    ask_aloud(&mut c, "Work?", "May I?");
+    assert_eq!(c.pending.as_ref().unwrap().number, None);
+}
+
+#[test]
+fn unmuting_opens_the_microphone_for_the_answer_again() {
+    let (mut c, stage, _rx) = setup();
+    let (_answered, _) = asking_by_voice(&mut c, &stage);
+    c.handle(Input::Ear(Event::Muted));
+    assert!(c.pending.is_some());
+    stage.take();
+    c.handle(Input::Ear(Event::Ready {
+        microphone: "Mic".into(),
+    }));
+    assert_eq!(stage.take(), ["expect Answer"]);
+}
+
+/// Runs a command that Eden understands by itself to its end.
+fn command(c: &mut Conversation<Stage>, rx: &Receiver<Input>, text: &str) {
+    c.handle(Input::Ear(Event::Listening(Trigger::WakeWord)));
+    c.handle(Input::Ear(Event::Heard(Trigger::WakeWord, vec![0.0; 10])));
+    from_worker(c, FromWorker::Text(text.into()));
+    c.handle(rx.recv_timeout(Duration::from_secs(5)).unwrap());
+}
+
+#[test]
+fn a_command_needs_no_model_and_leaves_no_chat() {
+    let (mut c, stage, rx) = setup();
+    command(&mut c, &rx, "Scroll down.");
+    let seen = stage.take();
+    assert!(!seen
+        .iter()
+        .any(|s| s.contains("speak") || s.contains("notice")));
+    assert_eq!(seen.last().unwrap(), "look Waiting");
+    assert!(
+        c.chat.is_none() && c.follow_up_at.is_some(),
+        "and once more"
+    );
+    assert_eq!(c.store.deeds().unwrap()[0].what, "Scroll down");
+
+    command(&mut c, &rx, "Take a screenshot.");
+    assert!(stage.take().contains(&"2 speak Saved.".to_owned()));
+    command(&mut c, &rx, "Go back.");
+    assert!(stage
+        .take()
+        .join(" ")
+        .contains("there is no window in front"));
+    assert!(c.store.deeds().unwrap()[0].outcome.starts_with("failed"));
+}
+
+#[test]
+fn what_is_not_found_on_the_screen_is_a_question_for_the_model() {
+    let (mut c, stage, rx) = setup();
+    command(&mut c, &rx, "Where is the export button?");
+    assert!(stage.take().contains(&"1 speak Here it is.".to_owned()));
+    command(&mut c, &rx, "Where is the import button?");
+    // There is no model in this test, so Eden says that.
+    let seen = stage.take();
+    assert!(seen.contains(&"request Where is the import button?".to_owned()));
+    assert!(seen.contains(&"notice true".to_owned()));
+}
+
+#[test]
+fn a_typed_command_is_confirmed_in_writing() {
+    let (mut c, stage, rx) = setup();
+    c.handle(Input::Typed {
+        text: "volume 30".into(),
+        aloud: false,
+    });
+    c.handle(rx.recv_timeout(Duration::from_secs(5)).unwrap());
+    let seen = stage.take();
+    assert!(seen.contains(&"request volume 30".to_owned()));
+    assert!(seen.contains(&"notice false".to_owned()));
 }

@@ -87,7 +87,10 @@ fn run(hands: &Fake, delicate: bool, answer: bool, calls: Vec<Call>) -> (String,
         settle: Duration::ZERO,
     }
     .run();
-    (report, asked.into_inner())
+    let asked = asked.into_inner();
+    // What happens inside a window is never allowed by voice.
+    assert!(asked.iter().all(|q| q.aloud.is_empty()));
+    (report, asked)
 }
 
 #[test]

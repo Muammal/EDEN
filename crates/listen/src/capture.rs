@@ -32,12 +32,17 @@ pub enum Trigger {
     FollowUp,
     /// The user started talking while Eden was speaking.
     Interruption,
+    /// The user says whether Eden may do what it has just asked about.
+    Answer,
 }
 
 impl Trigger {
     /// Set off by any speech, so the words may not have been meant for Eden.
     pub fn by_speech(self) -> bool {
-        matches!(self, Trigger::FollowUp | Trigger::Interruption)
+        matches!(
+            self,
+            Trigger::FollowUp | Trigger::Interruption | Trigger::Answer
+        )
     }
 }
 

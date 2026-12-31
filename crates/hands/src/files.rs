@@ -8,7 +8,7 @@ use windows::core::GUID;
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Shell::{
     FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures,
-    FOLDERID_Videos, SHGetKnownFolderPath, KF_FLAG_DEFAULT,
+    FOLDERID_Screenshots, FOLDERID_Videos, SHGetKnownFolderPath, KF_FLAG_DEFAULT,
 };
 
 /// Folders full of files that no person named.
@@ -34,17 +34,23 @@ pub struct Found {
     pub folder: bool,
 }
 
+fn known(id: &GUID) -> Option<PathBuf> {
+    // SAFETY: the returned text is freed after it has been copied.
+    unsafe {
+        let raw = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
+        let text = raw.to_string().ok();
+        CoTaskMemFree(Some(raw.0 as _));
+        text.map(PathBuf::from)
+    }
+}
+
+/// Where Windows saves pictures of the screen, if it has done so before.
+pub(crate) fn screenshots() -> Option<PathBuf> {
+    known(&FOLDERID_Screenshots)
+}
+
 /// Desktop, Documents, Downloads, Music, Pictures and Videos, wherever they are.
 pub fn own_folders() -> Vec<PathBuf> {
-    let path = |id: &GUID| {
-        // SAFETY: the returned text is freed after it has been copied.
-        unsafe {
-            let raw = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
-            let text = raw.to_string().ok();
-            CoTaskMemFree(Some(raw.0 as _));
-            text.map(PathBuf::from)
-        }
-    };
     [
         &FOLDERID_Desktop,
         &FOLDERID_Documents,
@@ -54,7 +60,7 @@ pub fn own_folders() -> Vec<PathBuf> {
         &FOLDERID_Videos,
     ]
     .into_iter()
-    .filter_map(path)
+    .filter_map(known)
     .collect()
 }
 

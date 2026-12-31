@@ -31,7 +31,7 @@
   <div class="shell" bind:this={shell}>
     <div class="inside" bind:this={inside}>
       {#if eden.ask}
-        {#key eden.ask.id}<Approval id={eden.ask.id} question={eden.ask.question} />{/key}
+        {#key eden.ask.id}<Approval id={eden.ask.id} question={eden.ask.question} number={eden.ask.number} />{/key}
       {:else}
         <div class={["row", { alone: !label && eden.look !== "listening" }]} role="status">
           <Sun state={sunState()} level={eden.level} />
@@ -49,8 +49,10 @@
 </div>
 
 <style>
-  .island { flex: none; display: flex; justify-content: center; padding: 14px 64px; }
+  /* What is inside measures itself by the room beside the menu. */
+  .island { flex: none; display: flex; justify-content: center; padding: 14px 64px; container-type: inline-size; }
   .shell {
+    flex: none;
     position: relative;
     overflow: hidden;
     border-radius: 26px;
@@ -60,7 +62,7 @@
   }
   /* While the sun is on its way here from the home view. */
   .shell:global(.open) { overflow: visible; }
-  .inside { position: absolute; top: 0; left: 50%; transform: translateX(-50%); width: max-content; max-width: min(560px, 100vw - 32px); }
+  .inside { position: absolute; top: 0; left: 50%; transform: translateX(-50%); width: max-content; max-width: min(560px, 100cqw + 96px); }
   .row { display: flex; align-items: center; gap: 14px; height: 52px; padding: 0 24px 0 16px; }
   .row.alone { padding: 0 34px; }
   .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
