@@ -12,6 +12,7 @@ mod notebook;
 mod pointer;
 mod screen;
 mod settings;
+mod shelf;
 mod sounds;
 mod startup;
 mod store;
@@ -55,6 +56,7 @@ struct Eden {
     conversation: Sender<Input>,
     store: Arc<Store>,
     notebook: Arc<Notebook>,
+    shelf: Arc<shelf::Shelf>,
     settings: Settings,
     /// Who speaks, and how fast.
     voice: Arc<Mutex<(String, f32)>>,
@@ -205,6 +207,7 @@ fn start(app: &AppHandle) -> anyhow::Result<()> {
         Store::in_memory()?
     });
     let notebook = Arc::new(Notebook::open(&data.join("memory.db"))?);
+    let shelf = Arc::new(shelf::Shelf::open(&data.join("shelf.json"))?);
     let (island, start_island) = Island::start();
     // A voice from an older version may be gone.
     let known = eden_speech::engine::VOICES.contains(&settings.voice.as_str());
@@ -240,7 +243,10 @@ fn start(app: &AppHandle) -> anyhow::Result<()> {
             direct: conversation::Direct {
                 act: direct::act,
                 show: pointer::show,
+                sight: tools::window_in_front,
             },
+            shelf: shelf.clone(),
+            replaced: data.join("replaced"),
         },
         Brain::new(keys::providers(&settings)),
         keys::web(),
@@ -271,6 +277,7 @@ fn start(app: &AppHandle) -> anyhow::Result<()> {
         conversation,
         store,
         notebook,
+        shelf,
         settings: settings.clone(),
         voice,
         muted: AtomicBool::new(false),
@@ -374,7 +381,14 @@ fn main() {
             window::open_chat,
             window::chats,
             window::delete_chat,
-            window::open_link
+            window::open_link,
+            window::folders,
+            window::add_folder,
+            window::remove_folder,
+            window::skills,
+            window::switch_skill,
+            window::write_skill,
+            window::remove_skill
         ])
         .setup(move |app| {
             let app = app.handle();

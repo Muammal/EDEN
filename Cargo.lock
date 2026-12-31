@@ -1049,6 +1049,7 @@ name = "eden"
 version = "1.0.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "eden-brain",
  "eden-hands",
  "eden-listen",
@@ -1082,6 +1083,7 @@ dependencies = [
  "serde_json",
  "ureq 3.6.1",
  "windows 0.61.3",
+ "zip",
 ]
 
 [[package]]

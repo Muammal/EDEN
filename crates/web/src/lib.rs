@@ -4,6 +4,7 @@
 //! short, because free plans allow only a few thousand tokens a minute.
 
 mod page;
+mod research;
 
 use dom_query::Document;
 use serde::{Deserialize, Serialize};
@@ -11,6 +12,8 @@ use serde_json::{json, Value};
 use std::net::{IpAddr, ToSocketAddrs};
 use std::time::Duration;
 use ureq::http::Uri;
+
+pub use research::Finding;
 
 const TAVILY: &str = "https://api.tavily.com";
 const DUCKDUCKGO: &str = "https://html.duckduckgo.com/html/";
@@ -30,6 +33,7 @@ pub struct Source {
     pub text: String,
 }
 
+#[derive(Clone)]
 pub struct Web {
     agent: ureq::Agent,
     tavily_key: Option<String>,
@@ -98,6 +102,13 @@ impl Web {
 
     /// The readable text of a public web page.
     pub fn read(&self, address: &str) -> Result<Source> {
+        let (mut page, _) = self.read_all(address)?;
+        page.text = shorten(&page.text, PAGE_CHARS);
+        Ok(page)
+    }
+
+    /// A public web page with all of its text, and the links in it.
+    fn read_all(&self, address: &str) -> Result<(Source, Vec<page::Link>)> {
         let mut uri: Uri = address.parse().map_err(|_| "that is not a web address")?;
         for _ in 0..5 {
             check_public(&uri)?;
@@ -131,16 +142,16 @@ impl Web {
                 .read_to_string()
                 .map_err(|_| "the page is too large or broke off")?;
             let url = uri.to_string();
-            let (title, text) = if kind.contains("html") {
-                page::readable(&text, &url)
+            let (title, text, links) = if kind.contains("html") {
+                let (title, readable) = page::readable(&text, &url);
+                (title, readable, page::links(&text, &uri))
             } else {
-                (url.clone(), text)
+                (url.clone(), text, Vec::new())
             };
-            let text = shorten(&text, PAGE_CHARS);
-            if text.is_empty() {
+            if text.trim().is_empty() {
                 return Err("the page has no readable text".into());
             }
-            return Ok(Source { title, url, text });
+            return Ok((Source { title, url, text }, links));
         }
         Err("the page keeps redirecting".into())
     }

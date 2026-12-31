@@ -34,6 +34,11 @@ pub struct Found {
     pub folder: bool,
 }
 
+/// Is this the name of a folder that no person fills? In lower case.
+pub(crate) fn is_generated(name: &str) -> bool {
+    SKIP.contains(&name)
+}
+
 fn known(id: &GUID) -> Option<PathBuf> {
     // SAFETY: the returned text is freed after it has been copied.
     unsafe {
@@ -87,7 +92,7 @@ pub fn find(folders: &[PathBuf], name: &str, limit: usize, time: Duration) -> Ve
             if kind.is_symlink() || file.starts_with(['.', '$', '~']) {
                 continue;
             }
-            if kind.is_dir() && !SKIP.contains(&file.to_lowercase().as_str()) {
+            if kind.is_dir() && !is_generated(&file.to_lowercase()) {
                 queue.push_back(entry.path());
             }
             let lower = file.to_lowercase();

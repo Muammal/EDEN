@@ -2,6 +2,7 @@
 //! what is missing and never replaces or deletes anything.
 
 use crate::notebook::{Memory, Notebook, Reminder};
+use crate::shelf::{Shelf, Skill};
 use crate::store::{ChatCopy, Store};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -16,6 +17,9 @@ struct Backup {
     chats: Vec<ChatCopy>,
     memories: Vec<Memory>,
     reminders: Vec<Reminder>,
+    /// The ones the user has written.
+    #[serde(default)]
+    skills: Vec<Skill>,
 }
 
 /// What was saved or restored.
@@ -24,11 +28,12 @@ pub struct Count {
     pub chats: usize,
     pub memories: usize,
     pub reminders: usize,
+    pub skills: usize,
     /// Already there, or in the past.
     pub skipped: usize,
 }
 
-pub fn save(path: &Path, store: &Store, notebook: &Notebook) -> Result<Count> {
+pub fn save(path: &Path, store: &Store, notebook: &Notebook, shelf: &Shelf) -> Result<Count> {
     let backup = Backup {
         eden_backup: FORMAT,
         chats: store.copy_all()?,
@@ -38,6 +43,7 @@ pub fn save(path: &Path, store: &Store, notebook: &Notebook) -> Result<Count> {
             .into_iter()
             .filter(|r| r.due.is_some())
             .collect(),
+        skills: shelf.own_skills(),
     };
     // An older backup of the same name must survive a full disk.
     let unfinished = path.with_extension("unfinished");
@@ -49,11 +55,12 @@ pub fn save(path: &Path, store: &Store, notebook: &Notebook) -> Result<Count> {
         chats: backup.chats.len(),
         memories: backup.memories.len(),
         reminders: backup.reminders.len(),
+        skills: backup.skills.len(),
         skipped: 0,
     })
 }
 
-pub fn restore(path: &Path, store: &Store, notebook: &Notebook) -> Result<Count> {
+pub fn restore(path: &Path, store: &Store, notebook: &Notebook, shelf: &Shelf) -> Result<Count> {
     let size = std::fs::metadata(path)
         .context("the file cannot be read")?
         .len();
@@ -66,7 +73,8 @@ pub fn restore(path: &Path, store: &Store, notebook: &Notebook) -> Result<Count>
         backup.eden_backup == FORMAT,
         "this backup was made by a newer Eden"
     );
-    let all = backup.chats.len() + backup.memories.len() + backup.reminders.len();
+    let all =
+        backup.chats.len() + backup.memories.len() + backup.reminders.len() + backup.skills.len();
     let mut count = Count {
         chats: store.add_copies(&backup.chats)?,
         ..Default::default()
@@ -77,7 +85,10 @@ pub fn restore(path: &Path, store: &Store, notebook: &Notebook) -> Result<Count>
     for r in &backup.reminders {
         count.reminders += usize::from(notebook.restore(r)?);
     }
-    count.skipped = all - count.chats - count.memories - count.reminders;
+    for s in &backup.skills {
+        count.skills += usize::from(shelf.restore_skill(s)?);
+    }
+    count.skipped = all - count.chats - count.memories - count.reminders - count.skills;
     Ok(count)
 }
 
@@ -86,34 +97,46 @@ mod tests {
     use super::*;
     use crate::clock;
     use crate::notebook::Repeat;
-    use eden_brain::Role;
+    use crate::store::Saved;
 
     #[test]
     fn everything_comes_back_once() {
         let path = std::env::temp_dir().join(format!("eden-backup-{}.json", std::process::id()));
         let (store, book) = (Store::in_memory().unwrap(), Notebook::in_memory());
         let chat = store.create("Tea?").unwrap();
-        store.add(chat, Role::User, "Tea?", &[]).unwrap();
-        store.add(chat, Role::Assistant, "Yes.", &[]).unwrap();
+        for (mine, text) in [(true, "Tea?"), (false, "Yes.")] {
+            let message = Saved {
+                mine,
+                text: text.into(),
+                ..Default::default()
+            };
+            store.add(chat, &message).unwrap();
+        }
+        let (shelf, new_shelf) = (Shelf::in_memory(), Shelf::in_memory());
+        shelf.write_skill("", "Haiku", "", "Write one.").unwrap();
         book.remember("Likes tea").unwrap();
         let soon = clock::now() + 500;
         book.add_reminder("Once", soon, Repeat::Never).unwrap();
         book.add_reminder("Often", soon, Repeat::Daily).unwrap();
-        let count = save(&path, &store, &book).unwrap();
+        let count = save(&path, &store, &book, &shelf).unwrap();
         assert_eq!((count.chats, count.memories, count.reminders), (1, 1, 2));
+        assert_eq!(count.skills, 1);
 
         // Into an empty Eden, and then once more.
         let (new_store, new_book) = (Store::in_memory().unwrap(), Notebook::in_memory());
-        assert_eq!(restore(&path, &new_store, &new_book).unwrap(), count);
+        assert_eq!(
+            restore(&path, &new_store, &new_book, &new_shelf).unwrap(),
+            count
+        );
         let id = new_store.chats().unwrap()[0].id;
         assert_eq!(
             new_store.messages(id).unwrap(),
             store.messages(chat).unwrap()
         );
         assert_eq!(new_book.reminders().unwrap(), book.reminders().unwrap());
-        let again = restore(&path, &new_store, &new_book).unwrap();
+        let again = restore(&path, &new_store, &new_book, &new_shelf).unwrap();
         let nothing_new = Count {
-            skipped: 4,
+            skipped: 5,
             ..Default::default()
         };
         assert_eq!(again, nothing_new);
@@ -124,11 +147,13 @@ mod tests {
             .replace(&soon.to_string(), &(soon - 10 * clock::DAY).to_string());
         std::fs::write(&path, old).unwrap();
         let late = Notebook::in_memory();
-        assert_eq!(restore(&path, &store, &late).unwrap().reminders, 1);
+        assert_eq!(restore(&path, &store, &late, &shelf).unwrap().reminders, 1);
         assert!(late.next_due().unwrap() > clock::now());
 
         std::fs::write(&path, r#"{"other": 1}"#).unwrap();
-        let error = restore(&path, &store, &book).unwrap_err().to_string();
+        let error = restore(&path, &store, &book, &shelf)
+            .unwrap_err()
+            .to_string();
         assert_eq!(error, "this is not a backup from Eden");
         std::fs::remove_file(path).unwrap();
     }

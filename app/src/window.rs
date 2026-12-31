@@ -3,9 +3,10 @@
 
 use crate::backup::{self, Count};
 use crate::clock::{self, Local};
-use crate::conversation::{Input, Show};
+use crate::conversation::{Input, Show, Written};
 use crate::dialog;
 use crate::notebook::{Memory, Reminder, Repeat};
+use crate::shelf::Listed;
 use crate::store::{Chat, Deed};
 use crate::Eden;
 use eden_listen::Command;
@@ -63,6 +64,8 @@ pub fn open(app: &AppHandle, page: &'static str) {
             .min_inner_size(420.0, 480.0)
             .center()
             .background_color(Color(18, 17, 10, 255))
+            // Otherwise pictures cannot be dropped into the page.
+            .disable_drag_drop_handler()
             .build();
         match result {
             Ok(window) => {
@@ -122,12 +125,81 @@ pub fn connect(eden: State<Eden>, line: State<Line>, channel: Channel<Show>) {
     tell(&eden, Input::Hello);
 }
 
-#[tauri::command]
-pub fn send(eden: State<Eden>, text: String, aloud: bool) {
-    let text: String = text.trim().chars().take(20_000).collect();
-    if !text.is_empty() {
-        tell(&eden, Input::Typed { text, aloud });
+/// A request can hold this many pictures. More do not fit into what a free plan
+/// allows in a minute.
+const PICTURES: usize = 2;
+const LARGEST_PICTURE: usize = 4 << 20;
+
+#[tauri::command(async)]
+pub fn send(eden: State<Eden>, mut request: Written) -> Result<(), String> {
+    request.text = request.text.trim().chars().take(20_000).collect();
+    if request.text.is_empty() && request.pictures.is_empty() {
+        return Ok(());
     }
+    let whole = request.pictures.iter().all(|p| {
+        [(&p.full, LARGEST_PICTURE), (&p.small, 200_000)]
+            .into_iter()
+            .all(|(url, limit)| url.starts_with("data:image/jpeg;base64,") && url.len() <= limit)
+    });
+    if !whole || request.pictures.len() > PICTURES {
+        return Err("Eden cannot use these pictures".into());
+    }
+    tell(&eden, Input::Typed(request));
+    Ok(())
+}
+
+/// The names of the added folders, and where they are.
+#[tauri::command(async)]
+pub fn folders(eden: State<Eden>) -> Vec<(String, String)> {
+    let places = eden.shelf.places().into_iter();
+    places
+        .map(|p| {
+            let path = p.path.to_string_lossy().replacen(r"\\?\", "", 1);
+            (p.name, path)
+        })
+        .collect()
+}
+
+#[tauri::command(async)]
+pub fn add_folder(eden: State<Eden>, window: WebviewWindow) -> Result<(), String> {
+    let add = || match dialog::folder(window.hwnd()?.0 as isize)? {
+        Some(path) => eden.shelf.add_folder(&path),
+        None => Ok(()),
+    };
+    add().map_err(|e: anyhow::Error| e.to_string())
+}
+
+#[tauri::command(async)]
+pub fn remove_folder(eden: State<Eden>, name: String) -> Result<(), String> {
+    eden.shelf.remove_folder(&name).map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+pub fn skills(eden: State<Eden>) -> Vec<Listed> {
+    eden.shelf.skills()
+}
+
+#[tauri::command(async)]
+pub fn switch_skill(eden: State<Eden>, id: String, on: bool) -> Result<(), String> {
+    eden.shelf.switch(&id, on).map_err(|e| e.to_string())
+}
+
+/// Adds a skill, or changes the user's own one with this id.
+#[tauri::command(async)]
+pub fn write_skill(
+    eden: State<Eden>,
+    id: String,
+    name: String,
+    about: String,
+    text: String,
+) -> Result<(), String> {
+    let written = eden.shelf.write_skill(&id, &name, &about, &text);
+    written.map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+pub fn remove_skill(eden: State<Eden>, id: String) -> Result<(), String> {
+    eden.shelf.remove_skill(&id).map_err(|e| e.to_string())
 }
 
 /// Is any language model set up?
@@ -212,7 +284,7 @@ pub fn save_backup(eden: State<Eden>, window: WebviewWindow) -> Result<Option<Ba
     with_file(
         &window,
         |owner| dialog::save(owner, &name),
-        |path| backup::save(path, &eden.store, &eden.notebook),
+        |path| backup::save(path, &eden.store, &eden.notebook, &eden.shelf),
     )
 }
 
@@ -223,7 +295,7 @@ pub fn restore_backup(
     window: WebviewWindow,
 ) -> Result<Option<BackedUp>, String> {
     let done = with_file(&window, dialog::open, |path| {
-        backup::restore(path, &eden.store, &eden.notebook)
+        backup::restore(path, &eden.store, &eden.notebook, &eden.shelf)
     });
     tell(&eden, Input::Reminders);
     done

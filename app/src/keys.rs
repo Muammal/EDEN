@@ -101,18 +101,31 @@ fn delete(id: &str) -> windows::core::Result<()> {
 pub fn providers(settings: &Settings) -> Vec<Provider> {
     let mut all = Vec::new();
     for service in SERVICES.iter().filter(|s| !s.url.is_empty()) {
-        let (model, extra) = match service.id {
-            "groq" => (&settings.groq_model, groq_options(&settings.groq_model)),
-            _ => (&settings.gemini_model, json!({ "reasoning_effort": "low" })),
+        let Some(key) = read(service.id) else {
+            continue;
         };
-        if let (Some(key), false) = (read(service.id), model.is_empty()) {
+        let models = match service.id {
+            "groq" => vec![
+                (service.name, &settings.groq_model, false),
+                ("Groq's second model", &settings.groq_vision_model, true),
+            ],
+            _ => vec![(service.name, &settings.gemini_model, true)],
+        };
+        for (name, model, sees) in models {
+            if model.is_empty() {
+                continue;
+            }
             all.push(Provider {
-                name: service.name.into(),
+                name: name.into(),
                 url: service.url.into(),
                 model: model.clone(),
-                key: Some(key),
-                extra: fields(extra),
+                key: Some(key.clone()),
+                extra: fields(match service.id {
+                    "groq" => groq_options(model),
+                    _ => json!({ "reasoning_effort": "low" }),
+                }),
                 plain_tool_results: service.id == "gemini",
+                sees,
             });
         }
     }
@@ -124,6 +137,7 @@ pub fn providers(settings: &Settings) -> Vec<Provider> {
             key: None,
             extra: Map::new(),
             plain_tool_results: false,
+            sees: settings.local_sees,
         });
     }
     all
@@ -133,10 +147,12 @@ pub fn web() -> Web {
     Web::new(read("tavily"))
 }
 
-/// Only the gpt-oss models on Groq understand these.
+/// Every family of models on Groq has its own switches for thinking.
 fn groq_options(model: &str) -> Value {
     if model.contains("gpt-oss") {
         json!({ "reasoning_effort": "low", "include_reasoning": false })
+    } else if model.contains("qwen3") {
+        json!({ "reasoning_effort": "none", "reasoning_format": "hidden" })
     } else {
         json!({})
     }

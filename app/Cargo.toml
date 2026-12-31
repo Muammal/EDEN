@@ -9,6 +9,7 @@ tauri-build = "2"
 
 [dependencies]
 anyhow.workspace = true
+base64 = "0.22"
 eden-brain = { path = "../crates/brain" }
 eden-hands = { path = "../crates/hands" }
 eden-listen = { path = "../crates/listen" }

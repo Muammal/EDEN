@@ -4,12 +4,14 @@
   import Activity from "./Activity.svelte";
   import Composer from "./Composer.svelte";
   import { connect, eden, openLink, sunState } from "./eden.svelte";
+  import Folders from "./Folders.svelte";
   import Island from "./Island.svelte";
   import Keys from "./Keys.svelte";
   import Memory from "./Memory.svelte";
   import Message from "./Message.svelte";
   import Reminders from "./Reminders.svelte";
   import Sidebar from "./Sidebar.svelte";
+  import Skills from "./Skills.svelte";
   import Sources from "./Sources.svelte";
   import Sun, { remember } from "./Sun.svelte";
   import Voice from "./Voice.svelte";
@@ -34,7 +36,7 @@
 
   // Keep the newest text in view, unless the user has scrolled up to read.
   $effect(() => {
-    void [eden.messages.length, eden.answer, eden.step, eden.notice];
+    void [eden.messages.length, eden.answer, eden.thoughts.length, eden.step, eden.notice];
     tick().then(() => following && thread?.scrollTo(0, thread.scrollHeight));
   });
   $effect(() => {
@@ -71,6 +73,10 @@
       <Activity />
     {:else if eden.view === "voice"}
       <Voice />
+    {:else if eden.view === "folders"}
+      <Folders />
+    {:else if eden.view === "skills"}
+      <Skills />
     {:else if eden.view === "about"}
       <About />
     {:else if eden.view === "welcome"}
@@ -100,8 +106,8 @@
           {#each eden.messages as message, i (i)}
             <Message {message} />
           {/each}
-          {#if eden.answer}
-            <Message message={{ mine: false, text: eden.answer, sources: [] }} writing />
+          {#if eden.answer || (eden.answer !== null && eden.thoughts.length)}
+            <Message message={{ mine: false, text: eden.answer ?? "", sources: [], pictures: [], thoughts: eden.thoughts }} writing />
           {/if}
           {#if eden.notice}
             <div class="error" role="alert">

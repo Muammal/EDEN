@@ -2,7 +2,7 @@
   import { onMount } from "svelte";
   import { eden, invoke, loadChats } from "./eden.svelte";
 
-  type Count = { chats: number; memories: number; reminders: number; skipped: number };
+  type Count = { chats: number; memories: number; reminders: number; skills: number; skipped: number };
 
   let about = $state<{ version: string; folder: string } | null>(null);
   let busy = $state(false);
@@ -12,7 +12,7 @@
   onMount(async () => (about = await invoke("about")));
 
   const many = (n: number, one: string, more: string) => `${n} ${n === 1 ? one : more}`;
-  const list = (c: Count) => `${many(c.chats, "chat", "chats")}, ${many(c.memories, "memory", "memories")} and ${many(c.reminders, "reminder", "reminders")}`;
+  const list = (c: Count) => `${many(c.chats, "chat", "chats")}, ${many(c.memories, "memory", "memories")}, ${many(c.reminders, "reminder", "reminders")} and ${many(c.skills, "skill", "skills")}`;
 
   async function run(command: string, tell: (count: Count, path: string) => string) {
     busy = true;
@@ -37,7 +37,7 @@
 <div class="page">
   <header><h1>Backup and about</h1></header>
   <h2>Backup</h2>
-  <p>One file with your chats, memory and upcoming reminders. It is not encrypted, so keep it somewhere private: a folder in OneDrive is also copied to the cloud. API keys and settings are not in it.</p>
+  <p>One file with your chats, memory, upcoming reminders and the skills you wrote. It is not encrypted, so keep it somewhere private: a folder in OneDrive is also copied to the cloud. API keys, settings and your list of folders are not in it.</p>
   <div class="row">
     <button class="gold" disabled={busy} onclick={save}>Save a backup</button>
     <button class="plain" disabled={busy} onclick={restore}>Restore from a file</button>

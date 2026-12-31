@@ -2,7 +2,6 @@
 
 use crate::clock::now;
 use anyhow::Result;
-use eden_brain::Role;
 use eden_web::Source;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
@@ -19,11 +18,24 @@ pub struct Chat {
     pub updated: i64,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Saved {
     pub mine: bool,
     pub text: String,
     pub sources: Vec<Source>,
+    /// Small versions of the pictures that came with a request.
+    #[serde(default)]
+    pub pictures: Vec<String>,
+    /// How Eden got to the answer.
+    #[serde(default)]
+    pub thoughts: Vec<Thought>,
+}
+
+/// One step on the way to an answer.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Thought {
+    pub title: String,
+    pub text: String,
 }
 
 /// A whole chat, for a backup.
@@ -73,7 +85,9 @@ impl Store {
                  chat INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
                  mine INTEGER NOT NULL,
                  text TEXT NOT NULL,
-                 sources TEXT NOT NULL
+                 sources TEXT NOT NULL,
+                 pictures TEXT NOT NULL DEFAULT '[]',
+                 thoughts TEXT NOT NULL DEFAULT '[]'
              );
              CREATE TABLE IF NOT EXISTS deeds (
                  id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -83,6 +97,19 @@ impl Store {
              );
              CREATE INDEX IF NOT EXISTS messages_by_chat ON messages(chat);",
         )?;
+        // Chats from before Eden could see and think in steps.
+        for column in ["pictures", "thoughts"] {
+            let known: bool = db.query_row(
+                "SELECT EXISTS (SELECT 1 FROM pragma_table_info('messages') WHERE name = ?1)",
+                [column],
+                |row| row.get(0),
+            )?;
+            if !known {
+                db.execute_batch(&format!(
+                    "ALTER TABLE messages ADD COLUMN {column} TEXT NOT NULL DEFAULT '[]'"
+                ))?;
+            }
+        }
         Ok(Self(Mutex::new(db)))
     }
 
@@ -105,17 +132,9 @@ impl Store {
         Ok(db.last_insert_rowid())
     }
 
-    pub fn add(&self, chat: i64, role: Role, text: &str, sources: &[Source]) -> Result<()> {
+    pub fn add(&self, chat: i64, message: &Saved) -> Result<()> {
         let db = self.db();
-        db.execute(
-            "INSERT INTO messages (chat, mine, text, sources) VALUES (?1, ?2, ?3, ?4)",
-            params![
-                chat,
-                role == Role::User,
-                text,
-                serde_json::to_string(sources)?
-            ],
-        )?;
+        insert(&db, chat, message)?;
         db.execute(
             "UPDATE chats SET updated = ?2 WHERE id = ?1",
             params![chat, now()],
@@ -126,12 +145,14 @@ impl Store {
     pub fn messages(&self, chat: i64) -> Result<Vec<Saved>> {
         let db = self.db();
         let mut query =
-            db.prepare("SELECT mine, text, sources FROM messages WHERE chat = ?1 ORDER BY id")?;
+            db.prepare("SELECT mine, text, sources, pictures, thoughts FROM messages WHERE chat = ?1 ORDER BY id")?;
         let rows = query.query_map([chat], |row| {
             Ok(Saved {
                 mine: row.get(0)?,
                 text: row.get(1)?,
                 sources: serde_json::from_str(&row.get::<_, String>(2)?).unwrap_or_default(),
+                pictures: serde_json::from_str(&row.get::<_, String>(3)?).unwrap_or_default(),
+                thoughts: serde_json::from_str(&row.get::<_, String>(4)?).unwrap_or_default(),
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -187,10 +208,7 @@ impl Store {
             )?;
             let id = all.last_insert_rowid();
             for m in &chat.messages {
-                all.execute(
-                    "INSERT INTO messages (chat, mine, text, sources) VALUES (?1, ?2, ?3, ?4)",
-                    params![id, m.mine, m.text, serde_json::to_string(&m.sources)?],
-                )?;
+                insert(&all, id, m)?;
             }
             added += 1;
         }
@@ -238,9 +256,51 @@ impl Store {
     }
 }
 
+fn insert(db: &Connection, chat: i64, m: &Saved) -> Result<()> {
+    db.execute(
+        "INSERT INTO messages (chat, mine, text, sources, pictures, thoughts)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            chat,
+            m.mine,
+            m.text,
+            serde_json::to_string(&m.sources)?,
+            serde_json::to_string(&m.pictures)?,
+            serde_json::to_string(&m.thoughts)?,
+        ],
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chats_from_an_older_eden_still_open() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE chats (id INTEGER PRIMARY KEY, title TEXT NOT NULL, updated INTEGER NOT NULL);
+             CREATE TABLE messages (id INTEGER PRIMARY KEY, chat INTEGER NOT NULL,
+                 mine INTEGER NOT NULL, text TEXT NOT NULL, sources TEXT NOT NULL);
+             INSERT INTO chats VALUES (1, 'Old', 5);
+             INSERT INTO messages VALUES (1, 1, 1, 'Hi', '[]');",
+        )
+        .unwrap();
+        let store = Store::prepare(db).unwrap();
+        let new = Saved {
+            text: "Hello".into(),
+            thoughts: vec![Thought {
+                title: "Plan".into(),
+                text: "Greet.".into(),
+            }],
+            ..Default::default()
+        };
+        store.add(1, &new).unwrap();
+        let all = store.messages(1).unwrap();
+        assert_eq!((all[0].text.as_str(), all[0].mine), ("Hi", true));
+        assert_eq!(all[1], new);
+    }
 
     #[test]
     fn deeds_are_listed_newest_first_and_can_be_forgotten() {
@@ -264,15 +324,18 @@ mod tests {
             url: "https://a.example/".into(),
             text: "x".into(),
         };
-        store.add(first, Role::User, "Hi", &[]).unwrap();
-        store
-            .add(
-                first,
-                Role::Assistant,
-                "Hello",
-                std::slice::from_ref(&source),
-            )
-            .unwrap();
+        let mine = Saved {
+            mine: true,
+            text: "Hi".into(),
+            ..Default::default()
+        };
+        let answer = Saved {
+            text: "Hello".into(),
+            sources: vec![source.clone()],
+            ..Default::default()
+        };
+        store.add(first, &mine).unwrap();
+        store.add(first, &answer).unwrap();
         let messages = store.messages(first).unwrap();
         assert!(messages[0].mine && !messages[1].mine);
         assert_eq!(messages[1].sources, [source]);

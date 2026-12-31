@@ -8,6 +8,8 @@
   const pages: { page: Page; name: string; icon: string }[] = [
     { page: "reminders", name: "Reminders", icon: "M12 7v5l3 2M12 21a8.5 8.5 0 1 0 0-17 8.5 8.5 0 0 0 0 17" },
     { page: "memory", name: "Memory", icon: "M6 4h12v16l-6-4.5L6 20z" },
+    { page: "folders", name: "Folders", icon: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" },
+    { page: "skills", name: "Skills", icon: "M5 5h6v6H5zM13 5h6v6h-6zM5 13h6v6H5zM16 13v6M13 16h6" },
     { page: "activity", name: "Activity", icon: "M4 6h2M4 12h2M4 18h2M10 6h10M10 12h10M10 18h10" },
     { page: "voice", name: "Voice", icon: "M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4" },
     { page: "keys", name: "API keys", icon: "M12 14a4 4 0 1 1-8 0 4 4 0 0 1 8 0M11 11l8-8M15 7l3 3" },
@@ -90,7 +92,7 @@
   }
   /* The clear space around the logo is two rays wide. */
   img { display: block; margin: 0 0 22px 12px; }
-  .new, .place { display: flex; align-items: center; gap: 12px; min-height: 42px; padding: 0 14px; border-radius: 14px; text-align: left; transition: background var(--eden-fast); }
+  .new, .place { display: flex; align-items: center; gap: 12px; min-height: 38px; padding: 0 14px; border-radius: 14px; text-align: left; transition: background var(--eden-fast); }
   .new { font-weight: var(--eden-weight-label); }
   .new, .new:hover, .place:hover, li:hover, li.current, .place.current { background: var(--eden-surface); }
   .place.current, li.current { font-weight: var(--eden-weight-label); }

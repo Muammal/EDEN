@@ -20,10 +20,24 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 /// The window in front. If that is Eden's own, the one behind it comes forward.
 pub fn window() -> Result<Window> {
+    let (window, behind) = pick()?;
+    if behind {
+        bring_forward(&window)?;
+    }
+    Ok(window)
+}
+
+/// The same window, but it stays where it is.
+pub fn seen() -> Result<Window> {
+    pick().map(|(window, _)| window)
+}
+
+/// The window the user means, and whether it is behind Eden's own.
+fn pick() -> Result<(Window, bool)> {
     // SAFETY: only asks.
     let front = unsafe { GetForegroundWindow() };
-    let window = match windows_open::describe(front) {
-        Some(window) if window.pid != std::process::id() => window,
+    let (window, behind) = match windows_open::describe(front) {
+        Some(window) if window.pid != std::process::id() => (window, false),
         Some(_) => {
             let behind = windows_open::all()
                 .into_iter()
@@ -31,8 +45,7 @@ pub fn window() -> Result<Window> {
             let Some(window) = behind else {
                 bail!("there is no window behind mine");
             };
-            bring_forward(&window)?;
-            window
+            (window, true)
         }
         None => bail!("there is no window in front"),
     };
@@ -42,7 +55,7 @@ pub fn window() -> Result<Window> {
     if window.off_limits() {
         bail!("I never work in {}, for safety", window.spoken());
     }
-    Ok(window)
+    Ok((window, behind))
 }
 
 /// Works while Eden's own window is in front, and otherwise only if Windows

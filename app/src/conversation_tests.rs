@@ -86,7 +86,15 @@ const DIRECT: Direct = Direct {
         _ => Ok(String::new()),
     },
     show: |names| Ok(names.iter().find(|n| *n == "export").cloned()),
+    sight: || anyhow::bail!("there is no window in this test"),
 };
+
+fn typed(text: &str) -> Input {
+    Input::Typed(Written {
+        text: text.into(),
+        ..Default::default()
+    })
+}
 
 fn setup() -> (Conversation<Stage>, Stage, Receiver<Input>) {
     let stage = Stage::default();
@@ -100,6 +108,8 @@ fn setup() -> (Conversation<Stage>, Stage, Receiver<Input>) {
         speak_reminders: true,
         controller: None,
         direct: DIRECT,
+        shelf: Arc::new(Shelf::in_memory()),
+        replaced: Default::default(),
     };
     (
         Conversation::new(
@@ -274,10 +284,7 @@ fn gate_only_swallows_ignore() {
 #[test]
 fn typing_answers_in_the_window_without_a_sound() {
     let (mut c, stage, _rx) = setup();
-    c.handle(Input::Typed {
-        text: "hi".into(),
-        aloud: false,
-    });
+    c.handle(typed("hi"));
     // There is no model in this test, so Eden says that at once.
     assert_eq!(
         stage.take(),
@@ -320,10 +327,7 @@ fn stopping_a_typed_answer_keeps_what_was_written() {
 fn typing_during_a_recording_drops_the_recording() {
     let (mut c, stage, _rx) = setup();
     c.handle(Input::Ear(Event::Listening(Trigger::WakeWord)));
-    c.handle(Input::Typed {
-        text: "hi".into(),
-        aloud: false,
-    });
+    c.handle(typed("hi"));
     stage.take();
     c.handle(Input::Ear(Event::Heard(Trigger::WakeWord, vec![0.0; 10])));
     assert!(stage.take().is_empty());
@@ -430,6 +434,7 @@ fn live() {
         key: None,
         extra: Default::default(),
         plain_tool_results: false,
+        sees: false,
     }]);
     let clip = |name: &str| {
         let path = crate::settings::data_dir()
@@ -448,6 +453,8 @@ fn live() {
         speak_reminders: true,
         controller: None,
         direct: DIRECT,
+        shelf: Arc::new(Shelf::in_memory()),
+        replaced: Default::default(),
     };
     let tx = start(
         Live(Instant::now(), looks),
@@ -553,10 +560,7 @@ fn only_a_click_on_the_open_question_counts() {
 #[test]
 fn ending_the_turn_or_waiting_too_long_means_no() {
     let (mut c, stage, _rx) = setup();
-    c.handle(Input::Typed {
-        text: "send it".into(),
-        aloud: false,
-    });
+    c.handle(typed("send it"));
     let answered = ask(&mut c, "Send?");
     c.handle(Input::Stop);
     assert_eq!(answered.recv(), Err(std::sync::mpsc::RecvError));
@@ -645,6 +649,12 @@ fn the_model_is_told_what_to_remember() {
         typed: true,
         may_ignore: false,
         apps: true,
+        sees: false,
+        seeing: false,
+        mode: Mode::Auto,
+        skill: None,
+        skills: &[],
+        places: &[],
         memories: &book.memories().unwrap(),
         rang: &[],
     });
@@ -902,12 +912,92 @@ fn what_is_not_found_on_the_screen_is_a_question_for_the_model() {
 #[test]
 fn a_typed_command_is_confirmed_in_writing() {
     let (mut c, stage, rx) = setup();
-    c.handle(Input::Typed {
-        text: "volume 30".into(),
-        aloud: false,
-    });
+    c.handle(typed("volume 30"));
     c.handle(rx.recv_timeout(Duration::from_secs(5)).unwrap());
     let seen = stage.take();
     assert!(seen.contains(&"request volume 30".to_owned()));
     assert!(seen.contains(&"notice false".to_owned()));
+}
+
+#[test]
+fn thoughts_and_pictures_are_kept_with_the_chat() {
+    let (mut c, _stage, _rx) = setup();
+    c.handle(typed("hi"));
+    c.end_turn();
+    (c.typed, c.aloud, c.state) = (true, false, State::Thinking);
+    c.request = "What is this?".into();
+    c.pictures = vec![Picture {
+        full: "large".into(),
+        small: "small".into(),
+    }];
+    let thought = Thought {
+        title: "Look".into(),
+        text: "A cat.".into(),
+    };
+    c.handle(Input::Thoughts(c.turn, vec![thought.clone()]));
+    c.handle(Input::Delta(c.turn, "A cat.".into()));
+    c.complete = true;
+    c.finish_if_done();
+    let saved = c.saved();
+    let [.., request, answer] = saved.as_slice() else {
+        panic!("nothing was saved");
+    };
+    assert_eq!(request.pictures, ["small"]);
+    assert_eq!(answer.thoughts, [thought]);
+    assert!(c.history.iter().any(|m| m.text.contains("a picture came")));
+    c.end_turn();
+    assert!(c.thoughts.is_empty() && c.pictures.is_empty());
+}
+
+#[test]
+fn a_mode_a_skill_or_a_picture_goes_to_the_model() {
+    for written in [
+        Written {
+            mode: Mode::Think,
+            ..Default::default()
+        },
+        Written {
+            skill: Some("quiz".into()),
+            ..Default::default()
+        },
+        Written {
+            pictures: vec![Picture::default()],
+            ..Default::default()
+        },
+    ] {
+        let (mut c, stage, _rx) = setup();
+        c.handle(Input::Typed(Written {
+            text: "volume 30".into(),
+            ..written
+        }));
+        // There is no model in this test, so Eden says that.
+        assert!(stage.take().contains(&"notice true".to_owned()));
+    }
+}
+
+#[test]
+fn the_beginning_of_the_instructions_stays_the_same() {
+    let text = |now: &str, mode: Mode| {
+        instructions(&Briefing {
+            now,
+            home: "",
+            typed: true,
+            may_ignore: false,
+            apps: false,
+            sees: true,
+            seeing: false,
+            mode,
+            skill: None,
+            skills: &[],
+            places: &["Uni".into()],
+            memories: &[],
+            rang: &[],
+        })
+    };
+    let (a, b) = (text("Monday", Mode::Auto), text("Tuesday", Mode::Research));
+    let same = a.bytes().zip(b.bytes()).take_while(|(a, b)| a == b).count();
+    // Everything up to the date.
+    assert!(a[..same].ends_with("It is "), "{}", &a[..same]);
+    assert!(a[..same].contains("Uni"));
+    assert!(b.contains("thorough research") && !a.contains("thorough research"));
 }

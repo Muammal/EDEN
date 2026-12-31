@@ -227,14 +227,8 @@ the task asked to find out. Never report something you did not see.",
             self.task
         );
         [
-            Message {
-                role: Role::System,
-                text: rules,
-            },
-            Message {
-                role: Role::User,
-                text: now,
-            },
+            Message::new(Role::System, rules),
+            Message::new(Role::User, now),
         ]
     }
 }

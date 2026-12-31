@@ -3,8 +3,10 @@
 
 pub mod apps;
 pub mod files;
+pub mod folder;
 pub mod front;
 pub mod noca;
+pub mod picture;
 pub mod sound;
 pub mod spot;
 pub mod windows_open;

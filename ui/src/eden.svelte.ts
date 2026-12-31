@@ -10,19 +10,25 @@ const core: Core = (window as any).__TAURI__.core;
 export const invoke = core.invoke;
 
 export type Source = { title: string; url: string; text: string };
-export type Message = { mine: boolean; text: string; sources: Source[] };
+export type Thought = { title: string; text: string };
+/** `pictures` are small copies, as addresses that contain the picture. */
+export type Message = { mine: boolean; text: string; sources: Source[]; pictures: string[]; thoughts: Thought[] };
+export type Skill = { id: string; name: string; group: string; about: string; example: string; text: string; on: boolean; own: boolean };
+/** How Eden goes about the next answer. */
+export type Mode = "auto" | "browse" | "research" | "think";
 export type Chat = { id: number; title: string; updated: number };
 export type Look = "waiting" | "listening" | "thinking" | "asking" | "speaking" | "muted" | "problem";
-type Step = { tool: "search" | "read" | "weather" | "open" | "find" | "sound" | "screen" | "wait"; about: string };
+type Step = { tool: "search" | "read" | "weather" | "open" | "find" | "sound" | "screen" | "look" | "think" | "file" | "wait"; about: string };
 export type Question = { title: string; detail: string; note: string; yes: string };
 export type Deed = { at: number; what: string; outcome: string };
 
-const pages = ["chat", "keys", "activity", "memory", "reminders", "voice", "about", "welcome"] as const;
+const pages = ["chat", "keys", "activity", "memory", "reminders", "voice", "folders", "skills", "about", "welcome"] as const;
 export type Page = (typeof pages)[number];
 
 type Show =
-  | { kind: "opened"; id: number | null; messages: Message[]; answer: string | null; sources: Source[] }
-  | { kind: "request"; id: number; text: string }
+  | { kind: "opened"; id: number | null; messages: Message[]; answer: string | null; sources: Source[]; thoughts: Thought[] }
+  | { kind: "request"; id: number; text: string; pictures: string[] }
+  | { kind: "thoughts"; thoughts: Thought[] }
   | { kind: "delta"; text: string }
   | { kind: "step"; step: Step }
   | { kind: "sources"; sources: Source[] }
@@ -40,6 +46,8 @@ export const eden = $state({
   /** The answer that is being written, or null. */
   answer: null as string | null,
   sources: [] as Source[],
+  /** The steps to the answer that is being written. */
+  thoughts: [] as Thought[],
   step: "",
   /** What Eden may only do once the user allows it. With a number, "allow" and the number may be said instead of clicking. */
   ask: null as { id: number; question: Question; number: number | null } | null,
@@ -56,6 +64,8 @@ export const eden = $state({
   panel: null as Source[] | null,
   /** Is there any language model, through a key or on this computer? */
   canAnswer: true,
+  /** The skill for the next message. */
+  skill: null as Skill | null,
   aloud: localStorage.getItem("aloud") === "yes",
 });
 
@@ -89,6 +99,8 @@ function describe(step: Step) {
   if (step.tool === "weather") return `Checking the weather in ${step.about}`;
   if (step.tool === "open") return `Opening ${step.about.includes("://") ? site(step.about) : step.about}`;
   if (step.tool === "find") return `Looking for files named “${step.about}”`;
+  if (step.tool === "look") return `Looking at ${step.about}`;
+  if (step.tool === "think") return `Thinking: ${step.about}`;
   if (step.tool === "wait") return "Waiting a few seconds for the free limit";
   return step.about;
 }
@@ -108,6 +120,7 @@ function receive(show: Show) {
       eden.messages = show.messages;
       eden.answer = show.answer;
       eden.sources = show.sources;
+      eden.thoughts = show.thoughts;
       eden.step = "";
       eden.notice = null;
       eden.panel = null;
@@ -115,9 +128,10 @@ function receive(show: Show) {
       break;
     case "request":
       eden.id = show.id;
-      eden.messages.push({ mine: true, text: show.text, sources: [] });
+      eden.messages.push({ mine: true, text: show.text, sources: [], pictures: show.pictures, thoughts: [] });
       eden.answer = "";
       eden.sources = [];
+      eden.thoughts = [];
       eden.step = "";
       eden.notice = null;
       loadChats();
@@ -128,6 +142,9 @@ function receive(show: Show) {
       break;
     case "step":
       eden.step = describe(show.step);
+      break;
+    case "thoughts":
+      eden.thoughts = show.thoughts;
       break;
     case "sources":
       eden.sources = show.sources;
@@ -141,10 +158,11 @@ function receive(show: Show) {
       break;
     case "done":
       if (eden.answer?.trim()) {
-        eden.messages.push({ mine: false, text: eden.answer, sources: eden.sources });
+        eden.messages.push({ mine: false, text: eden.answer, sources: eden.sources, pictures: [], thoughts: eden.thoughts });
       }
       eden.answer = null;
       eden.sources = [];
+      eden.thoughts = [];
       eden.step = "";
       loadChats();
       break;

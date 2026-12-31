@@ -321,9 +321,110 @@ fn asks_where(words: &[&str]) -> Option<String> {
     }
 }
 
+/// How the user wants Eden to go about an answer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    #[default]
+    Auto,
+    /// Search the web, whatever Eden may know.
+    Browse,
+    /// Several searches and pages, compared with each other.
+    Research,
+    /// Work it out in steps.
+    Think,
+}
+
+impl Mode {
+    /// The user has said that this may take a while.
+    pub fn thorough(self) -> bool {
+        matches!(self, Self::Research | Self::Think)
+    }
+}
+
+/// "Do some deep research on heat pumps", "Think hard: ..."
+pub fn mode(text: &str) -> Mode {
+    let words = format!(" {} ", plain(text).join(" "));
+    let has = |all: &[&str]| all.iter().any(|w| words.contains(&format!(" {w} ")));
+    if has(&[
+        "deep research",
+        "do research",
+        "do some research",
+        "do a research",
+        "research this",
+        "research thoroughly",
+    ]) || words.starts_with(" research ")
+    {
+        Mode::Research
+    } else if has(&[
+        "think hard",
+        "think carefully",
+        "think deeply",
+        "think step by step",
+        "think it through",
+        "think this through",
+        "step by step thinking",
+    ]) {
+        Mode::Think
+    } else {
+        Mode::Auto
+    }
+}
+
+/// Do these words themselves ask Eden to look at the window in front?
+pub fn asks_to_look(text: &str) -> bool {
+    let words = format!(" {} ", plain(text).join(" "));
+    [
+        "screen",
+        "this window",
+        "the window",
+        "looking at",
+        "look at this",
+        "look at my",
+        "see this",
+        "this page",
+        "this error",
+        "this picture",
+        "this image",
+        "this chart",
+        "what is this",
+        "what's this",
+    ]
+    .iter()
+    .any(|w| words.contains(&format!(" {w} ")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hears_how_thorough_to_be() {
+        for (text, expected) in [
+            ("Do some deep research on heat pumps.", Mode::Research),
+            ("Hey Eden, research electric bikes.", Mode::Research),
+            ("Think hard: is this proof right?", Mode::Think),
+            ("Think it through step by step.", Mode::Think),
+            ("What do you think?", Mode::Auto),
+            ("Who paid for the research on this?", Mode::Auto),
+        ] {
+            assert_eq!(mode(text), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn knows_when_it_is_asked_to_look() {
+        for text in [
+            "What's on my screen?",
+            "Look at this, please.",
+            "What does this error mean?",
+        ] {
+            assert!(asks_to_look(text), "{text}");
+        }
+        for text in ["What's the weather?", "Is there a screening tomorrow?"] {
+            assert!(!asks_to_look(text), "{text}");
+        }
+    }
 
     #[test]
     fn only_allow_with_the_number_is_a_yes() {

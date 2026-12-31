@@ -59,10 +59,15 @@ control_apps = true
 # Language models, tried in this order. An empty name skips one. Keys belong in
 # the tray menu under "Set API keys", not in this file.
 groq_model = "openai/gpt-oss-120b"
+# Looks at pictures, and takes over when the limit of the first is used up. Each
+# has free requests of its own.
+groq_vision_model = "qwen/qwen3.8-27b"
 gemini_model = "gemini-3.8-flash"
 # A model on this computer, through Ollama.
 local_model = ""
 local_url = "http://127.0.0.1:11434/v1"
+# Set this to true if that model can look at pictures.
+local_sees = false
 "#;
 
 #[derive(Clone, Debug, Deserialize)]
@@ -84,9 +89,11 @@ pub struct Settings {
     pub speak_reminders: bool,
     pub control_apps: bool,
     pub groq_model: String,
+    pub groq_vision_model: String,
     pub gemini_model: String,
     pub local_model: String,
     pub local_url: String,
+    pub local_sees: bool,
 }
 
 /// `EDEN_DATA` if set, otherwise `EdenData` in the user's folder. Deliberately

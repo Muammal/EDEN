@@ -34,6 +34,37 @@ pub fn readable(html: &str, url: &str) -> (String, String) {
     )
 }
 
+/// A link in a page, and the words it is under.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Link {
+    pub text: String,
+    pub url: String,
+}
+
+/// The links in the main part of a page, or in all of it if that is not marked.
+pub fn links(html: &str, base: &Uri) -> Vec<Link> {
+    let document = Document::from(html);
+    let mut found = document.select("main a[href], article a[href]");
+    if found.length() == 0 {
+        found = document.select("body a[href]");
+    }
+    found
+        .iter()
+        .filter_map(|link| {
+            let to = link.attr("href")?;
+            let to = to.split('#').next().filter(|to| !to.is_empty())?;
+            // "mailto:" and the like lead nowhere.
+            if to.contains(':') && !to.contains("://") {
+                return None;
+            }
+            let text = link.text().split_whitespace().collect::<Vec<_>>().join(" ");
+            let url = join(base, to)?.to_string();
+            (!text.is_empty()).then_some(Link { text, url })
+        })
+        .take(400)
+        .collect()
+}
+
 /// Follows a redirect target, which may be relative.
 pub fn join(base: &Uri, to: &str) -> Option<Uri> {
     if to.contains("://") {
@@ -88,6 +119,18 @@ mod tests {
         ] {
             assert_eq!(join(&base, to).unwrap(), expected);
         }
+    }
+
+    #[test]
+    fn lists_the_links_of_the_main_part() {
+        let html = "<nav><a href='/x'>Home</a></nav><main><a href='b?c=1#d'>The  <b>next</b> page</a>\
+                    <a href='#top'>Up</a><a href='mailto:a@b.example'>Mail</a><a href='/y'></a></main>";
+        let found = links(html, &"https://a.example/x/y".parse().unwrap());
+        let expected = Link {
+            text: "The next page".into(),
+            url: "https://a.example/x/b?c=1".into(),
+        };
+        assert_eq!(found, [expected]);
     }
 
     #[test]

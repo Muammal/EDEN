@@ -59,15 +59,13 @@ fn provider(name: &str, url: &str) -> Provider {
         key: Some("not-a-real-key".into()),
         extra: Default::default(),
         plain_tool_results: false,
+        sees: false,
     }
 }
 
 fn ask(brain: &Brain) -> (Outcome, String) {
     let mut said = String::new();
-    let question = [Message {
-        role: Role::User,
-        text: "hello".into(),
-    }];
+    let question = [Message::new(Role::User, "hello")];
     let outcome = brain.answer(&question, None, &|| false, &mut |t| said.push_str(t));
     (outcome, said)
 }
@@ -175,10 +173,7 @@ fn stops_when_cancelled() {
     let (url, _) = server(GOOD);
     let stop = AtomicBool::new(false);
     let mut said = String::new();
-    let question = [Message {
-        role: Role::User,
-        text: "hello".into(),
-    }];
+    let question = [Message::new(Role::User, "hello")];
     let outcome = Brain::new(vec![provider("A", &url)]).answer(
         &question,
         None,
@@ -260,10 +255,7 @@ impl Toolbox for Echo {
 
 fn ask_with_tools(brain: &Brain) -> (Outcome, String) {
     let mut said = String::new();
-    let question = [Message {
-        role: Role::User,
-        text: "hello".into(),
-    }];
+    let question = [Message::new(Role::User, "hello")];
     let outcome = brain.answer(&question, Some(&Echo), &|| false, &mut |t| said.push_str(t));
     (outcome, said)
 }
@@ -328,4 +320,20 @@ fn stops_using_tools_after_a_few_rounds() {
     let (_, said) = ask_with_tools(&Brain::new(vec![provider("A", &url)]));
     assert!(said.ends_with("Enough."));
     assert!(seen.lock().unwrap()[4].get("tools").is_none());
+}
+
+#[test]
+fn pictures_only_go_to_a_model_that_sees() {
+    let (blind, blind_count) = server(GOOD);
+    let (seeing, seeing_count) = server(GOOD);
+    let mut b = provider("B", &seeing);
+    b.sees = true;
+    let brain = Brain::new(vec![provider("A", &blind), b]);
+    assert!(brain.can_see());
+    let mut question = Message::new(Role::User, "what is this?");
+    question.pictures = vec!["data:image/jpeg;base64,AAAA".into()];
+    let outcome = brain.answer(&[question], None, &|| false, &mut |_| {});
+    assert!(matches!(outcome, Outcome::Answered(name) if name == "B"));
+    assert_eq!(blind_count.load(Ordering::SeqCst), 0);
+    assert_eq!(seeing_count.load(Ordering::SeqCst), 1);
 }

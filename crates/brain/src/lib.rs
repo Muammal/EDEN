@@ -24,6 +24,8 @@ pub struct Provider {
     /// Send tool results as an ordinary message. Google rejects a tool call that
     /// comes back without a signature, which other providers' calls never have.
     pub plain_tool_results: bool,
+    /// The model understands pictures.
+    pub sees: bool,
 }
 
 /// What the model may use while it works on an answer.
@@ -34,6 +36,14 @@ pub trait Toolbox {
     fn run(&self, name: &str, arguments: &Value) -> String;
     /// A free limit is used up for a moment, and the answer goes on after it.
     fn waiting(&self) {}
+    /// How often the model may ask for tools before it has to answer.
+    fn rounds(&self) -> usize {
+        TOOL_ROUNDS
+    }
+    /// The user wants a thorough answer, and has the patience for it.
+    fn thorough(&self) -> bool {
+        false
+    }
 }
 
 /// A tool the model asked for, when the caller runs it.
@@ -78,6 +88,18 @@ pub enum Role {
 pub struct Message {
     pub role: Role,
     pub text: String,
+    /// Addresses that contain the whole picture: `data:image/jpeg;base64,...`
+    pub pictures: Vec<String>,
+}
+
+impl Message {
+    pub fn new(role: Role, text: impl Into<String>) -> Self {
+        Self {
+            role,
+            text: text.into(),
+            pictures: Vec::new(),
+        }
+    }
 }
 
 /// Why a provider could not answer.
@@ -125,6 +147,9 @@ const REST_MAX: Duration = Duration::from_secs(3600);
 /// takes two. So a short wait beats giving up: this long at a time, and in all.
 const PAUSE: Duration = Duration::from_secs(20);
 const PAUSES: Duration = Duration::from_secs(40);
+/// The same for a thorough answer.
+const LONG_PAUSE: Duration = Duration::from_secs(62);
+const LONG_PAUSES: Duration = Duration::from_secs(180);
 
 pub struct Brain {
     providers: Vec<Provider>,
@@ -145,6 +170,11 @@ impl Brain {
         !self.providers.is_empty()
     }
 
+    /// Can any of the models look at a picture?
+    pub fn can_see(&self) -> bool {
+        self.providers.iter().any(|p| p.sees)
+    }
+
     /// Streams an answer into `on_text`. Stops soon after `cancelled` turns true.
     pub fn answer(
         &self,
@@ -159,10 +189,15 @@ impl Brain {
         let mut round = 0;
         loop {
             let toolbox = tools;
-            let tools = tools.filter(|_| round < TOOL_ROUNDS);
+            let thorough = toolbox.is_some_and(Toolbox::thorough);
+            let (longest, in_all) = match thorough {
+                true => (LONG_PAUSE, LONG_PAUSES),
+                false => (PAUSE, PAUSES),
+            };
+            let tools = tools.filter(|t| round < t.rounds());
             let mut spoke = false;
             let (name, calls) =
-                match self.ask_anyone(messages, &steps, tools, cancelled, &mut |t| {
+                match self.ask_anyone(messages, &steps, tools, thorough, cancelled, &mut |t| {
                     // Text from before a tool was used is a paragraph of its own.
                     if spoke_before && !spoke {
                         on_text("\n\n");
@@ -174,7 +209,7 @@ impl Brain {
                     Err(Outcome::Failed(failures)) => {
                         let limited = failures.iter().any(|(_, f)| *f == Failure::LimitReached);
                         match self.free_in().filter(|_| limited) {
-                            Some(wait) if wait <= PAUSE && paused + wait <= PAUSES => {
+                            Some(wait) if wait <= longest && paused + wait <= in_all => {
                                 if let Some(toolbox) = toolbox {
                                     toolbox.waiting();
                                 }
@@ -208,6 +243,22 @@ impl Brain {
         }
     }
 
+    /// What a model that sees says about a picture.
+    pub fn see(
+        &self,
+        question: &str,
+        picture: &str,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<String, Outcome> {
+        let mut message = Message::new(Role::User, question);
+        message.pictures.push(picture.to_owned());
+        let mut said = String::new();
+        match self.answer(&[message], None, cancelled, &mut |t| said.push_str(t)) {
+            Outcome::Answered(_) => Ok(said),
+            other => Err(other),
+        }
+    }
+
     /// Lets the model pick the next step, which the caller then carries out.
     pub fn choose(
         &self,
@@ -219,6 +270,7 @@ impl Brain {
             messages,
             &[],
             Some(&Menu(functions)),
+            false,
             cancelled,
             &mut |_| {},
         )?;
@@ -247,11 +299,13 @@ impl Brain {
         messages: &[Message],
         steps: &[Step],
         tools: Option<&dyn Toolbox>,
+        thorough: bool,
         cancelled: &dyn Fn() -> bool,
         on_text: &mut dyn FnMut(&str),
     ) -> Result<(String, Vec<Step>), Outcome> {
         let mut failures = Vec::new();
-        for provider in &self.providers {
+        let blind = messages.iter().all(|m| m.pictures.is_empty());
+        for provider in self.providers.iter().filter(|p| blind || p.sees) {
             let name = provider.name.clone();
             if let Some((until, why)) = self.resting.lock().unwrap().get(&name) {
                 if Instant::now() < *until {
@@ -261,7 +315,7 @@ impl Brain {
             }
             let mut said_something = false;
             let mut attempt = |tools| {
-                let body = request(provider, messages, steps, tools);
+                let body = request(provider, messages, steps, tools, thorough);
                 ask(&self.agent, provider, body, cancelled, &mut |text| {
                     said_something = true;
                     on_text(text);
@@ -344,6 +398,7 @@ fn request(
     messages: &[Message],
     steps: &[Step],
     tools: Option<&dyn Toolbox>,
+    thorough: bool,
 ) -> Value {
     let mut all: Vec<Value> = messages
         .iter()
@@ -353,7 +408,14 @@ fn request(
                 Role::User => "user",
                 Role::Assistant => "assistant",
             };
-            json!({ "role": role, "content": m.text })
+            if m.pictures.is_empty() {
+                return json!({ "role": role, "content": m.text });
+            }
+            let mut parts = vec![json!({ "type": "text", "text": m.text })];
+            for url in &m.pictures {
+                parts.push(json!({ "type": "image_url", "image_url": { "url": url } }));
+            }
+            json!({ "role": role, "content": parts })
         })
         .collect();
     if provider.plain_tool_results && !steps.is_empty() {
@@ -373,6 +435,9 @@ fn request(
         }
     }
     let mut body = provider.extra.clone();
+    if thorough && body.contains_key("reasoning_effort") {
+        body.insert("reasoning_effort".into(), json!("medium"));
+    }
     body.insert("model".into(), json!(provider.model));
     body.insert("stream".into(), json!(true));
     body.insert("messages".into(), json!(all));

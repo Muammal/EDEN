@@ -1,6 +1,7 @@
 <script lang="ts">
   import { eden, type Message } from "./eden.svelte";
   import { render } from "./markdown";
+  import Thoughts from "./Thoughts.svelte";
 
   let { message, writing = false }: { message: Message; writing?: boolean } = $props();
   let copied = $state(false);
@@ -13,10 +14,16 @@
 </script>
 
 {#if message.mine}
+  {#if message.pictures.length}
+    <div class="pictures">
+      {#each message.pictures as picture, i (i)}<img src={picture} alt="Sent by you" />{/each}
+    </div>
+  {/if}
   <div class="mine" dir="auto">{message.text}</div>
 {:else}
   <article class={{ writing }}>
-    <div class="text" dir="auto">{@html render(message.text)}</div>
+    {#if message.thoughts.length}<Thoughts thoughts={message.thoughts} working={writing && !message.text} />{/if}
+    {#if message.text}<div class="text" dir="auto">{@html render(message.text)}</div>{/if}
     {#if !writing}
       <div class="foot">
         {#if message.sources.length}
@@ -31,6 +38,8 @@
 {/if}
 
 <style>
+  .pictures { display: flex; justify-content: flex-end; gap: 8px; margin-bottom: 8px; }
+  .pictures img { max-width: min(240px, 45%); max-height: 200px; border-radius: var(--eden-radius-s); }
   .mine, .text {
     width: fit-content;
     max-width: 82%;
