@@ -4,6 +4,8 @@
 //
 //     node ui/build.mjs
 //     node docs/screenshots.mjs [path of Chrome or Edge]
+//
+// With DRAWN=1 it only makes the banner and the diagram, which is quicker.
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -119,11 +121,46 @@ async function write(file) {
   console.log(file, Math.round(data.length * 0.75 / 1024), "KB");
 }
 
+const identity = join(ui, "../../ui/src/identity");
+const font = (weight) => `@font-face{font-family:Eden;font-weight:${weight};src:url(data:font/woff2;base64,${readFileSync(join(identity, `fonts/plus-jakarta-sans-latin-${weight}-normal.woff2`)).toString("base64")})}`;
+
+/** Draws a page of its own, without Eden's window. */
+async function draw(file, html, width, height) {
+  await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: file.endsWith("png") ? 1 : 2, mobile: false });
+  await send("Page.navigate", { url: "about:blank" });
+  await send("Emulation.setDefaultBackgroundColorOverride", { color: { r: 0, g: 0, b: 0, a: 0 } });
+  await js(`document.body.innerHTML = ${JSON.stringify(html)}; document.fonts.ready.then(() => 1)`);
+  await sleep(300);
+  await write(file);
+  await send("Emulation.setDefaultBackgroundColorOverride");
+}
+
+/** How a request goes through Eden. */
+async function diagram(scheme) {
+  const [panel, text, soft, line] = scheme === "dark" ? ["#2F2B1C", "#FFFFFF", "#FFE04A", "#F9C106"] : ["#FFF7C4", "#12110A", "#8D6900", "#8D6900"];
+  const [W, H] = [184, 76];
+  const box = (x, y, title, about, gold) => `<g transform="translate(${x} ${y})"><rect width="${W}" height="${H}" rx="20" fill="${gold ? "#F9C106" : panel}"/><text x="${W / 2}" y="33" font-weight="600" fill="${gold ? "#12110A" : text}">${title}</text><text x="${W / 2}" y="57" font-size="15" fill="${gold ? "#12110A" : soft}">${about}</text></g>`;
+  const way = (d, both) => `<path d="${d}" marker-end="url(#to)"${both ? ' marker-start="url(#to)"' : ""}/>`;
+  const label = (x, y, words) => `<text x="${x}" y="${y}" font-size="15" fill="${soft}">${words}</text>`;
+  const svg = `<svg width="1160" height="430" viewBox="0 0 1160 430" font-family="Eden" font-size="17" text-anchor="middle" style="display:block">
+    <defs><marker id="to" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M1 1 8 5 1 9" fill="none" stroke="${line}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+    <g fill="none" stroke="${line}" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round">
+      ${way("M194 88H244")}${way("M438 88H488")}${way("M682 88H732")}${way("M930 88H972", true)}
+      ${way("M98 50V34Q98 20 112 20H814Q828 20 828 34V44")}
+      ${way("M768 126V138Q768 150 756 150H594Q582 150 582 162V176")}${way("M490 220H112Q98 220 98 206V134")}
+      ${way("M828 126V176")}${way("M828 258V308")}${way("M920 220H1056Q1070 220 1070 234V308")}${way("M682 352H730")}
+    </g>
+    ${box(8, 50, "You", "speak or type")}${box(250, 50, "Wake word", "always listening")}${box(494, 50, "Speech", "loaded when needed")}${box(738, 50, "Conversation", "decides what to do")}${box(976, 50, "Language model", "cloud or local")}
+    ${box(490, 182, "Voice", "loaded when needed")}${box(736, 182, "“May I?”", "for what matters", true)}
+    ${box(494, 314, "Claude", "if you allow it")}${box(736, 314, "On this computer", "calendar, files, apps")}${box(976, 314, "Your services", "Gmail, Notion, …")}
+    ${label(460, 12, "typed messages")}${label(294, 210, "spoken answer")}${label(706, 340, "MCP")}${label(1100, 285, "MCP")}
+  </svg>`;
+  await draw(`how-${scheme}.webp`, `<style>${font(400)}${font(600)}body{margin:0}</style>${svg}`, 1160, 400);
+}
+
 /** The sun rises behind the logo. Colours, typeface and logo are Eden's own. */
 async function banner(file, width, height, radius) {
-  const identity = join(ui, "../../ui/src/identity");
   const logo = readFileSync(join(identity, "logo.svg"), "utf8");
-  const font = (weight) => `@font-face{font-family:Eden;font-weight:${weight};src:url(data:font/woff2;base64,${readFileSync(join(identity, `fonts/plus-jakarta-sans-latin-${weight}-normal.woff2`)).toString("base64")})}`;
   const rays = Array.from({ length: 10 }, (_, i) => `<line x1="120" y1="48" x2="120" y2="24" transform="rotate(${i * 36} 120 120)"/>`).join("");
   const sun = `<svg class="sun" viewBox="16 16 208 208" fill="#F9C106" stroke="#F9C106" stroke-width="16" stroke-linecap="round">${rays}<circle cx="120" cy="120" r="48" stroke="none"/></svg>`;
   const html = `<style>${font(400)}${font(800)}
@@ -132,13 +169,7 @@ async function banner(file, width, height, radius) {
     .logo svg{display:block;height:60px;width:auto} h1{font-weight:800;font-size:54px;line-height:1.2;margin:30px 0 12px;max-width:620px} p{font-size:23px;line-height:1.6;margin:0;color:#FFE04A}
     .sun{position:absolute;width:620px;right:-30px;top:${height - 330}px}</style>
     <main><div class="logo">${logo}</div><h1>The voice assistant that asks first.</h1><p>Say “Hey Eden”, on Windows.</p>${sun}</main>`;
-  await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: file.endsWith("png") ? 1 : 2, mobile: false });
-  await send("Page.navigate", { url: "about:blank" });
-  await send("Emulation.setDefaultBackgroundColorOverride", { color: { r: 0, g: 0, b: 0, a: 0 } });
-  await js(`document.body.innerHTML = ${JSON.stringify(html)}; document.querySelector(".logo svg").setAttribute("viewBox", "0 0 3118 1000"); document.fonts.ready.then(() => 1)`);
-  await sleep(300);
-  await write(file);
-  await send("Emulation.setDefaultBackgroundColorOverride");
+  await draw(file, html, width, height);
 }
 
 const said = (mine, text, more = {}) => ({ mine, text, sources: [], pictures: [], thoughts: [], ...more });
@@ -156,7 +187,7 @@ const heat = [
 const opened = (id, messages) => ({ kind: "opened", id, messages, answer: null, sources: [], thoughts: [], place: null });
 
 const which = "Which kind of heat pump is the most efficient?";
-for (const scheme of ["light", "dark"]) {
+for (const scheme of process.env.DRAWN ? [] : ["light", "dark"]) {
   await open("chat", scheme);
   await tell(opened(1, heat));
   await sleep(500);
@@ -183,6 +214,7 @@ for (const scheme of ["light", "dark"]) {
     await save(`${view}-${scheme}`);
   }
 }
+for (const scheme of ["light", "dark"]) await diagram(scheme);
 await banner("banner.webp", 1280, 400, 20);
 // For the settings of the repository on GitHub, which takes no WebP.
 await banner("social.png", 1280, 640, 0);

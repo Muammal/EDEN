@@ -105,19 +105,7 @@ chose, unless that runs on your computer as well. Eden has no server and collect
 
 ## How it works
 
-```mermaid
-flowchart LR
-    You(["You"]) -->|"Hey Eden"| Ears["Wake word<br/>always on"]
-    Ears --> Speech["Speech recognition<br/>loaded when needed"]
-    You -->|typing| Talk
-    Speech --> Talk["Conversation"]
-    Talk <--> Model["Language model<br/>in the cloud or local"]
-    Talk --> Voice["Voice"] --> You
-    Talk --> Gate{"May I?"}
-    Gate --> Tools["Calendar, notes, web,<br/>files, apps"]
-    Gate --> Services["Connected services<br/>over MCP"]
-    Claude["Claude"] -->|MCP| Tools
-```
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/how-dark.webp"><img src="docs/images/how-light.webp" alt="You speak or type. The wake word starts speech recognition, the conversation asks a language model, and answers with a voice. What matters goes through the question May I before it reaches this computer or your services. Claude reaches your calendar, reminders and notes over MCP."></picture>
 
 Eden is a Rust program with a window in Svelte, on Tauri. The part that listens is small and always there. Speech
 recognition, the voice and the window are loaded when they are needed and closed again. How the code is divided is in
