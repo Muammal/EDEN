@@ -1,6 +1,10 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { eden, invoke, type Mode } from "./eden.svelte";
+  import ChatModel from "./ChatModel.svelte";
+  import { eden, invoke, workIn, type Mode } from "./eden.svelte";
+  import Icon from "./Icon.svelte";
+  import { CHECK, CROSS, FOLDER, PLUS } from "./icons";
+  import Menu from "./Menu.svelte";
   import { MOST, picturesIn, prepare, type Picture } from "./pictures";
 
   const modes: { mode: Mode; name: string; about: string; icon: string }[] = [
@@ -16,6 +20,11 @@
   let pictures = $state<Picture[]>([]);
   let problem = $state("");
   let over = $state(false);
+  let menu: Menu;
+  /** The names of the folders on this computer that Eden may work in. */
+  let places = $state<string[]>([]);
+  /** Things to do with text that is selected in another app. */
+  const ideas = ["Make it friendlier", "Correct mistakes", "Make it shorter", "Translate it into English", "Explain it"];
   const busy = $derived(["thinking", "asking", "speaking"].includes(eden.look));
   const listening = $derived(eden.look === "listening");
   // One button: it sends what is written, stops Eden, or lets you talk.
@@ -23,7 +32,32 @@
 
   onMount(() => box?.focus());
 
-  async function send() {
+  async function choosePlace(event: MouseEvent) {
+    const by = event.currentTarget as HTMLElement;
+    const { left, top } = by.getBoundingClientRect();
+    places = (await invoke<[string, string][]>("folders")).map(([name]) => name);
+    menu.open(left, top - 6, by, true);
+  }
+
+  async function setPlace(name: string | null) {
+    menu.close();
+    await workIn(name);
+    box?.focus();
+  }
+
+  async function addPlace() {
+    menu.close();
+    problem = "";
+    try {
+      const name = await invoke<string | null>("add_folder");
+      if (name) await setPlace(name);
+    } catch (why) {
+      problem = `This folder was not added: ${why}.`;
+    }
+  }
+
+  async function send(idea?: string) {
+    if (idea) text = idea;
     if (!text.trim() && !pictures.length) return;
     const request = { text, aloud: eden.aloud, mode, skill: eden.skill?.id ?? null, pictures: $state.snapshot(pictures) };
     try {
@@ -61,16 +95,18 @@
   }
 
   function ondrop(event: DragEvent) {
+    if (!event.dataTransfer?.types.includes("Files")) return;
     event.preventDefault();
     over = false;
     const files = picturesIn(event.dataTransfer);
     if (files.length) attach(files);
-    else problem = "Only pictures can be dropped here. For other files, add their folder under Folders.";
+    else problem = "Only pictures can be dropped here. For other files, choose the folder they are in with the button “Folder”.";
   }
 
   function ondragover(event: DragEvent) {
+    if (!event.dataTransfer?.types.includes("Files")) return;
     event.preventDefault();
-    over = !!event.dataTransfer?.types.includes("Files");
+    over = true;
   }
 
   function onkeydown(event: KeyboardEvent) {
@@ -111,8 +147,18 @@
       {/each}
     </div>
   {/if}
+  {#if eden.selected}
+    <div class="selected">
+      <p><strong>Selected in {eden.selected.app}</strong><button type="button" aria-label="Do not use the selected text" title="Do not use it" onclick={() => invoke("drop_selected")}><Icon path={CROSS} /></button></p>
+      <blockquote dir="auto">{eden.selected.text}</blockquote>
+      <div class="ideas">
+        {#each ideas as idea (idea)}<button type="button" onclick={() => send(idea)}>{idea}</button>{/each}
+      </div>
+    </div>
+  {/if}
   <div class="line">
-  <textarea bind:this={box} bind:value={text} {onkeydown} rows="1" dir="auto" aria-label="Message to Eden" placeholder={over ? "Drop the picture here" : listening ? "Listening" : eden.skill?.example ? `For example: ${eden.skill.example}` : "Ask anything"}></textarea>
+  <textarea bind:this={box} bind:value={text} {onkeydown} rows="1" dir="auto" aria-label="Message to Eden" placeholder={over ? "Drop the picture here" : listening ? "Listening" : eden.selected ? "What should I do with it?" : eden.skill?.example ? `For example: ${eden.skill.example}` : "Ask anything"}></textarea>
+  <ChatModel bind:problem />
   <button type="button" class={["icon", "aloud", { on: eden.aloud }]} aria-pressed={eden.aloud} aria-label="Read answers aloud" title={eden.aloud ? "Typed messages are answered aloud" : "Typed messages are answered in writing only"} onclick={toggleAloud}>
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10v4h3l5 4V6L7 10z" fill="currentColor" />{#if eden.aloud}<path d="M16 9.5a4 4 0 0 1 0 5M18.5 7a8 8 0 0 1 0 10" />{:else}<path d="m16.5 9.5 5 5M21.5 9.5l-5 5" />{/if}</svg>
   </button>
@@ -130,6 +176,9 @@
     <button type="button" title="Add a picture. You can also paste one or drop it here." onclick={() => chooser?.click()}>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M15 9h.01" /></svg><span>Picture</span>
     </button>
+    <button type="button" class={["place", { chosen: eden.place }]} aria-haspopup="menu" title={eden.place ? `This chat works in “${eden.place}”` : "Let this chat work in a folder on this computer"} onclick={choosePlace}>
+      <Icon path={FOLDER} /><span dir="auto">{eden.place ?? "Folder"}</span>
+    </button>
     {#each modes as m (m.mode)}
       <button type="button" class={{ chosen: mode === m.mode }} aria-pressed={mode === m.mode} title={m.about} onclick={() => { mode = mode === m.mode ? "auto" : m.mode; box?.focus(); }}>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d={m.icon} /></svg><span>{m.name}</span>
@@ -138,6 +187,15 @@
   </div>
   <input bind:this={chooser} type="file" accept="image/*" multiple hidden onchange={() => { attach([...(chooser?.files ?? [])]); if (chooser) chooser.value = ""; }} />
 </form>
+
+<Menu bind:this={menu} label="The folder this chat works in">
+  {#each places as name (name)}
+    <button role="menuitemradio" aria-checked={name === eden.place} onclick={() => setPlace(name)}><Icon path={FOLDER} /><span>{name}</span>{#if name === eden.place}<Icon path={CHECK} />{/if}</button>
+  {/each}
+  <button role="menuitem" onclick={addPlace}><Icon path={PLUS} />Choose another folder</button>
+  {#if eden.place}<button role="menuitem" onclick={() => setPlace(null)}><Icon path={CROSS} />No folder</button>{/if}
+  <p>Eden can read, search and change the files there. It asks you before every change. What it reads goes to your language model.</p>
+</Menu>
 
 <style>
   .composer {
@@ -168,7 +226,7 @@
   .line { display: flex; align-items: flex-end; gap: 6px; padding-left: 16px; }
   .with, .modes { display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 8px; }
   .with { align-items: center; gap: 10px; padding: 8px 12px; }
-  .modes button {
+  .modes > button {
     display: flex;
     align-items: center;
     gap: 8px;
@@ -177,17 +235,26 @@
     border-radius: var(--eden-radius-pill);
     transition: background var(--eden-fast);
   }
-  .modes button:hover { background: light-dark(var(--eden-color-charcoal), var(--eden-color-night)); }
+  .modes > button:hover { background: light-dark(var(--eden-color-charcoal), var(--eden-color-night)); }
   .modes .chosen, .modes .chosen:hover { background: var(--eden-color-gold); color: var(--eden-color-night); font-weight: var(--eden-weight-label); }
-  .modes svg { width: 21px; height: 21px; flex: none; }
+  .modes > button :global(svg) { width: 21px; height: 21px; flex: none; }
+  .place span { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .skill { display: flex; align-items: center; gap: 6px; padding-left: 14px; border-radius: var(--eden-radius-pill); background: light-dark(var(--eden-color-charcoal), var(--eden-color-night)); color: var(--eden-color-sun); }
   .skill button, .picture button { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; }
   .skill svg, .picture svg { width: 18px; height: 18px; }
+  .selected { padding: 8px 12px 10px 16px; }
+  .selected p { display: flex; align-items: center; justify-content: space-between; color: var(--eden-color-sun); }
+  .selected p button { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; }
+  .selected :global(svg) { width: 20px; height: 20px; }
+  blockquote { margin: 0; padding-inline-start: 12px; border-inline-start: 4px solid var(--eden-color-gold); max-height: 5.6em; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.4; }
+  .ideas { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+  .ideas button { min-height: 38px; padding: 0 16px; border-radius: var(--eden-radius-pill); background: light-dark(var(--eden-color-charcoal), var(--eden-color-night)); }
+  .ideas button:hover { background: var(--eden-color-gold); color: var(--eden-color-night); }
   .picture { position: relative; }
   .picture img { display: block; height: 76px; max-width: 160px; object-fit: cover; border-radius: 14px; }
   .picture button { position: absolute; top: -8px; right: -8px; width: 28px; height: 28px; background: var(--eden-color-gold); color: var(--eden-color-night); }
   .error { margin: 0 0 10px; }
-  @media (max-width: 560px) { .modes button:not(.chosen) span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); } .modes button { padding: 0 12px; } }
+  @media (max-width: 560px) { .modes > button:not(.chosen) span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); } .modes > button { padding: 0 12px; } }
   .icon { width: 48px; height: 48px; }
   .icon:hover:not(:disabled) { background: light-dark(var(--eden-color-charcoal), var(--eden-color-night)); }
   .on { color: var(--eden-color-sun); }

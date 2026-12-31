@@ -1,6 +1,7 @@
 //! Eden's brain: asks a language model and streams the answer. Providers are
 //! tried in order, so a used-up free limit moves on to the next one.
 
+pub mod offline;
 pub mod text;
 
 use serde_json::{json, Map, Value};
@@ -9,6 +10,7 @@ use std::fmt;
 use std::io::{BufRead, BufReader};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
+use ureq::http::HeaderMap;
 
 #[derive(Clone, Debug)]
 pub struct Provider {
@@ -32,10 +34,16 @@ pub struct Provider {
 pub trait Toolbox {
     /// Function definitions in the OpenAI format.
     fn definitions(&self) -> Value;
+    /// The same for a model on this computer, which gets lost in a long list.
+    fn few_definitions(&self) -> Value {
+        self.definitions()
+    }
     /// Runs one tool and returns what the model gets to read.
     fn run(&self, name: &str, arguments: &Value) -> String;
     /// A free limit is used up for a moment, and the answer goes on after it.
     fn waiting(&self) {}
+    /// A model on this computer is about to be asked, which takes its time.
+    fn offline(&self) {}
     /// How often the model may ask for tools before it has to answer.
     fn rounds(&self) -> usize {
         TOOL_ROUNDS
@@ -127,6 +135,20 @@ impl fmt::Display for Failure {
     }
 }
 
+/// One request to a provider, and what it said about its free limit.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Use {
+    /// The name of the provider.
+    pub provider: String,
+    /// How many requests a day it allows, and how many of them are left.
+    pub limit: Option<u32>,
+    pub left: Option<u32>,
+    /// Until all of them are there again.
+    pub full_in: Option<Duration>,
+}
+
+type Counter = Box<dyn Fn(Use) + Send + Sync>;
+
 #[derive(Debug)]
 pub enum Outcome {
     /// The name of the provider that answered.
@@ -150,11 +172,17 @@ const PAUSES: Duration = Duration::from_secs(40);
 /// The same for a thorough answer.
 const LONG_PAUSE: Duration = Duration::from_secs(62);
 const LONG_PAUSES: Duration = Duration::from_secs(180);
+/// A model on this computer may first have to be loaded, and reads slowly.
+const OFFLINE_START: Duration = Duration::from_secs(220);
+const OFFLINE_ANSWER: Duration = Duration::from_secs(600);
 
 pub struct Brain {
     providers: Vec<Provider>,
     resting: Mutex<HashMap<String, (Instant, Failure)>>,
     agent: ureq::Agent,
+    counter: Option<Counter>,
+    /// The user has chosen the first one, and wants to know if another answers.
+    chosen: bool,
 }
 
 impl Brain {
@@ -163,7 +191,20 @@ impl Brain {
             providers,
             resting: Mutex::default(),
             agent: agent(),
+            counter: None,
+            chosen: false,
         }
+    }
+
+    pub fn chosen(mut self, chosen: bool) -> Self {
+        self.chosen = chosen;
+        self
+    }
+
+    /// Reports every request to a provider with a key.
+    pub fn counted(mut self, counter: impl Fn(Use) + Send + Sync + 'static) -> Self {
+        self.counter = Some(Box::new(counter));
+        self
     }
 
     pub fn has_providers(&self) -> bool {
@@ -283,6 +324,20 @@ impl Brain {
             .collect())
     }
 
+    /// The provider the user has chosen, if this other one answered in its place,
+    /// and what was wrong with it. Nothing is wrong with one that cannot see.
+    pub fn replaced_by(&self, name: &str) -> Option<(&str, Option<Failure>)> {
+        let first = self.providers.first().filter(|p| p.name != name)?;
+        let resting = self.resting.lock().unwrap();
+        let why = resting.get(&first.name).map(|(_, why)| why.clone());
+        self.chosen.then_some((first.name.as_str(), why))
+    }
+
+    /// Are all of them on this computer?
+    pub fn only_here(&self) -> bool {
+        self.has_providers() && self.providers.iter().all(|p| p.key.is_none())
+    }
+
     /// How long until a provider whose limit was reached can be asked again.
     pub fn free_in(&self) -> Option<Duration> {
         let resting = self.resting.lock().unwrap();
@@ -313,13 +368,28 @@ impl Brain {
                     continue;
                 }
             }
+            if let Some(tools) = tools.filter(|_| provider.key.is_none()) {
+                tools.offline();
+            }
             let mut said_something = false;
+            let count = |headers: &HeaderMap| {
+                if let Some(counter) = self.counter.as_ref().filter(|_| provider.key.is_some()) {
+                    counter(used(provider, headers));
+                }
+            };
             let mut attempt = |tools| {
                 let body = request(provider, messages, steps, tools, thorough);
-                ask(&self.agent, provider, body, cancelled, &mut |text| {
-                    said_something = true;
-                    on_text(text);
-                })
+                ask(
+                    &self.agent,
+                    provider,
+                    body,
+                    &count,
+                    cancelled,
+                    &mut |text| {
+                        said_something = true;
+                        on_text(text);
+                    },
+                )
             };
             let mut result = attempt(tools);
             // Some models have no tools, and some now and then write a broken call.
@@ -361,20 +431,57 @@ fn pause(time: Duration, cancelled: &dyn Fn() -> bool) -> bool {
     true
 }
 
-/// Checks a key without using up any of the free limit.
-pub fn check_key(url: &str, key: &str) -> Result<(), Failure> {
-    let response = agent()
-        .get(format!("{}/models", url.trim_end_matches('/')))
-        .header("Authorization", format!("Bearer {key}"))
-        .call()
-        .map_err(|_| Failure::Unreachable)?;
+/// A model that a provider offers.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Listed {
+    pub id: String,
+    /// When it came out, in seconds since 1970. 0 if the provider does not say.
+    pub created: i64,
+}
+
+fn get(url: &str, key: &str) -> Result<String, Failure> {
+    let mut request = agent().get(url);
+    request = if url.starts_with("https://api.anthropic.com/") {
+        let request = request.header("x-api-key", key);
+        request.header("anthropic-version", "2023-06-01")
+    } else {
+        request.header("Authorization", format!("Bearer {key}"))
+    };
+    let mut response = request.call().map_err(|_| Failure::Unreachable)?;
     match response.status().as_u16() {
-        200..=299 => Ok(()),
+        200..=299 => {
+            let body = response.body_mut().with_config().limit(20 << 20);
+            body.read_to_string().map_err(|_| Failure::Unreachable)
+        }
         // Google answers 400 for a key it does not know.
         400 | 401 | 403 => Err(Failure::KeyRejected),
         429 => Err(Failure::LimitReached),
         code => Err(Failure::Other(format!("error {code}"))),
     }
+}
+
+/// Checks a key without using up any of the free limit. `at` is an address that
+/// only opens with a good key.
+pub fn check_key(at: &str, key: &str) -> Result<(), Failure> {
+    get(at, key).map(drop)
+}
+
+/// The models a provider offers with this key, whatever they are for.
+pub fn models(url: &str, key: &str) -> Result<Vec<Listed>, Failure> {
+    let text = get(&format!("{}/models", url.trim_end_matches('/')), key)?;
+    let answer: Value = serde_json::from_str(&text).unwrap_or_default();
+    // Together sends the bare list.
+    let list = answer["data"].as_array().or_else(|| answer.as_array());
+    let list = list.ok_or_else(|| Failure::Other("sent no list of models".into()))?;
+    let models = list.iter().filter_map(|m| {
+        let id = m["id"].as_str()?;
+        Some(Listed {
+            // Google writes "models/" in front.
+            id: id.strip_prefix("models/").unwrap_or(id).to_owned(),
+            created: m["created"].as_i64().unwrap_or_default(),
+        })
+    });
+    Ok(models.collect())
 }
 
 fn agent() -> ureq::Agent {
@@ -435,14 +542,19 @@ fn request(
         }
     }
     let mut body = provider.extra.clone();
-    if thorough && body.contains_key("reasoning_effort") {
+    // Ollama refuses this for models that cannot think.
+    if thorough && provider.key.is_some() && body.contains_key("reasoning_effort") {
         body.insert("reasoning_effort".into(), json!("medium"));
     }
     body.insert("model".into(), json!(provider.model));
     body.insert("stream".into(), json!(true));
     body.insert("messages".into(), json!(all));
     if let Some(tools) = tools {
-        body.insert("tools".into(), tools.definitions());
+        let tools = match provider.key {
+            Some(_) => tools.definitions(),
+            None => tools.few_definitions(),
+        };
+        body.insert("tools".into(), tools);
         body.insert("tool_choice".into(), json!("auto"));
     }
     Value::Object(body)
@@ -453,19 +565,26 @@ fn ask(
     agent: &ureq::Agent,
     provider: &Provider,
     body: Value,
+    count: &dyn Fn(&HeaderMap),
     cancelled: &dyn Fn() -> bool,
     on_text: &mut dyn FnMut(&str),
 ) -> Result<Vec<Step>, (Failure, Duration)> {
     let url = format!("{}/chat/completions", provider.url.trim_end_matches('/'));
     let mut request = agent.post(url).header("Content-Type", "application/json");
-    if let Some(key) = &provider.key {
-        request = request.header("Authorization", format!("Bearer {key}"));
+    match &provider.key {
+        Some(key) => request = request.header("Authorization", format!("Bearer {key}")),
+        None => {
+            let config = request.config();
+            let config = config.timeout_recv_response(Some(OFFLINE_START));
+            request = config.timeout_recv_body(Some(OFFLINE_ANSWER)).build();
+        }
     }
     let unreachable = (Failure::Unreachable, REST_UNREACHABLE);
     let mut response = request
         .send(body.to_string())
         .map_err(|_| unreachable.clone())?;
 
+    count(response.headers());
     let status = response.status().as_u16();
     if !(200..300).contains(&status) {
         let wait = response
@@ -493,6 +612,7 @@ fn ask(
     }
 
     let mut calls: Vec<Step> = Vec::new();
+    let mut thoughts = Thoughts::default();
     for line in BufReader::new(response.body_mut().as_reader()).lines() {
         if cancelled() {
             return Ok(Vec::new());
@@ -520,13 +640,107 @@ fn ask(
             collect(&mut calls, part);
         }
         if let Some(text) = delta["content"].as_str() {
+            let text = thoughts.leave_out(text);
             if !text.is_empty() {
-                on_text(text);
+                on_text(&text);
             }
         }
     }
+    let rest = thoughts.rest();
+    if !rest.is_empty() {
+        on_text(&rest);
+    }
     calls.retain(|c| !c.name.is_empty());
     Ok(calls)
+}
+
+/// Some models on this computer write down their thoughts first, between two
+/// marks. They are not part of the answer.
+#[derive(Default)]
+struct Thoughts {
+    /// What may still turn out to be a mark.
+    held: String,
+    inside: bool,
+    /// The answer has begun, after which nothing is a mark any more.
+    over: bool,
+}
+
+impl Thoughts {
+    fn leave_out(&mut self, text: &str) -> String {
+        const BEGIN: &str = "<think>";
+        const END: &str = "</think>";
+        if self.over {
+            return text.to_owned();
+        }
+        self.held += text;
+        if !self.inside {
+            let start = self.held.trim_start();
+            if let Some(rest) = start.strip_prefix(BEGIN) {
+                self.held = rest.to_owned();
+                self.inside = true;
+            } else if BEGIN.starts_with(start) {
+                return String::new();
+            } else {
+                self.over = true;
+                return std::mem::take(&mut self.held);
+            }
+        }
+        match self.held.split_once(END) {
+            Some((_, rest)) if !rest.trim_start().is_empty() => {
+                let rest = rest.trim_start().to_owned();
+                self.over = true;
+                self.held.clear();
+                rest
+            }
+            _ => String::new(),
+        }
+    }
+
+    /// What was held back for nothing.
+    fn rest(self) -> String {
+        if self.inside {
+            String::new()
+        } else {
+            self.held
+        }
+    }
+}
+
+/// Groq tells with every answer how much of the day's limit is left.
+fn used(provider: &Provider, headers: &HeaderMap) -> Use {
+    let text = |name: &str| headers.get(name)?.to_str().ok();
+    let number = |name: &str| text(name)?.trim().parse().ok();
+    Use {
+        provider: provider.name.clone(),
+        limit: number("x-ratelimit-limit-requests"),
+        left: number("x-ratelimit-remaining-requests"),
+        full_in: text("x-ratelimit-reset-requests").and_then(length),
+    }
+}
+
+/// Reads "1h2m59.56s" or "120ms".
+fn length(text: &str) -> Option<Duration> {
+    let mut seconds = 0.0;
+    let mut rest = text.trim();
+    while !rest.is_empty() {
+        let end = rest.find(|c: char| !c.is_ascii_digit() && c != '.')?;
+        let number: f64 = rest[..end].parse().ok()?;
+        rest = &rest[end..];
+        let end = rest
+            .find(|c: char| c.is_ascii_digit())
+            .unwrap_or(rest.len());
+        seconds += number
+            * match &rest[..end] {
+                "d" => 86_400.0,
+                "h" => 3600.0,
+                "m" => 60.0,
+                "s" => 1.0,
+                "ms" => 0.001,
+                _ => return None,
+            };
+        rest = &rest[end..];
+    }
+    Duration::try_from_secs_f64(seconds).ok()
 }
 
 /// Adds one streamed fragment of a tool call. Some providers send a call whole,
@@ -563,4 +777,26 @@ fn reason(body: &str) -> String {
         .or(value["message"].as_str())
         .unwrap_or(body);
     text.chars().take(160).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn thoughts_are_not_part_of_the_answer() {
+        let answer = |parts: &[&str]| {
+            let mut thoughts = Thoughts::default();
+            let mut all: String = parts.iter().map(|p| thoughts.leave_out(p)).collect();
+            all += &thoughts.rest();
+            all
+        };
+        let parts = ["<thi", "nk>Hm, a <b>", "</thi", "nk>\n\n", "Yes", ".\n"];
+        assert_eq!(answer(&parts), "Yes.\n");
+        assert_eq!(answer(&["<think>\n\n</think>\n\nYes"]), "Yes");
+        assert_eq!(answer(&["Write ", "<think> here"]), "Write <think> here");
+        assert_eq!(answer(&[" 1 ", "< 2"]), " 1 < 2");
+        assert_eq!(answer(&["<"]), "<");
+        assert_eq!(answer(&["<think>never ends"]), "");
+    }
 }

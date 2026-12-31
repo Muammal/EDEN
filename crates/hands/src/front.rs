@@ -9,8 +9,8 @@ use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
     KEYEVENTF_KEYUP, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_MOVE, MOUSEEVENTF_VIRTUALDESK,
-    MOUSEEVENTF_WHEEL, MOUSEINPUT, MOUSE_EVENT_FLAGS, VIRTUAL_KEY, VK_ADD, VK_CONTROL, VK_LEFT,
-    VK_LWIN, VK_MENU, VK_RIGHT, VK_SNAPSHOT, VK_SUBTRACT,
+    MOUSEEVENTF_WHEEL, MOUSEINPUT, MOUSE_EVENT_FLAGS, VIRTUAL_KEY, VK_ADD, VK_CONTROL, VK_INSERT,
+    VK_LEFT, VK_LWIN, VK_MENU, VK_RIGHT, VK_SNAPSHOT, VK_SUBTRACT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetAncestor, GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowRect,
@@ -60,7 +60,7 @@ fn pick() -> Result<(Window, bool)> {
 
 /// Works while Eden's own window is in front, and otherwise only if Windows
 /// allows it.
-fn bring_forward(window: &Window) -> Result<()> {
+pub(crate) fn bring_forward(window: &Window) -> Result<()> {
     let started = Instant::now();
     // SAFETY: a window that has been closed only makes these calls fail.
     unsafe {
@@ -84,10 +84,10 @@ fn send(inputs: &[INPUT]) -> Result<()> {
 }
 
 /// Presses the keys together and lets go of them.
-fn press(keys: &[VIRTUAL_KEY]) -> Result<()> {
+pub(crate) fn press(keys: &[VIRTUAL_KEY]) -> Result<()> {
     let key = |key: VIRTUAL_KEY, up: bool| {
         let mut flags = Default::default();
-        if [VK_LEFT, VK_RIGHT, VK_LWIN, VK_SNAPSHOT].contains(&key) {
+        if [VK_LEFT, VK_RIGHT, VK_LWIN, VK_SNAPSHOT, VK_INSERT].contains(&key) {
             flags |= KEYEVENTF_EXTENDEDKEY;
         }
         if up {

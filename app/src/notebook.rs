@@ -93,6 +93,10 @@ impl Notebook {
                  rang INTEGER,
                  repeat TEXT NOT NULL,
                  minute INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS marks (
+                 name TEXT PRIMARY KEY,
+                 value TEXT NOT NULL
              );",
         )?;
         Ok(Self(Mutex::new(db)))
@@ -100,6 +104,17 @@ impl Notebook {
 
     fn db(&self) -> MutexGuard<'_, Connection> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Notes that something has happened, such as today's briefing, and returns
+    /// whether that is new.
+    pub fn first_time(&self, what: &str, value: &str) -> bool {
+        let changed = self.db().execute(
+            "INSERT INTO marks (name, value) VALUES (?1, ?2)
+             ON CONFLICT (name) DO UPDATE SET value = ?2 WHERE value <> ?2",
+            [what, value],
+        );
+        changed.is_ok_and(|n| n > 0)
     }
 
     /// Oldest first.
@@ -319,6 +334,14 @@ mod tests {
 
     fn moment(text: &str) -> i64 {
         Local::parse(text).unwrap().moment().unwrap()
+    }
+
+    #[test]
+    fn some_things_happen_once() {
+        let book = Notebook::in_memory();
+        let day = |day| book.first_time("briefing", day);
+        assert!(day("Monday") && !day("Monday") && day("Tuesday"));
+        assert!(book.first_time("version", "Tuesday"));
     }
 
     #[test]

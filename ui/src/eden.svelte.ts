@@ -13,29 +13,59 @@ export type Source = { title: string; url: string; text: string };
 export type Thought = { title: string; text: string };
 /** `pictures` are small copies, as addresses that contain the picture. */
 export type Message = { mine: boolean; text: string; sources: Source[]; pictures: string[]; thoughts: Thought[] };
+/** What a search has found, for the island. `pictures` is true when they are the answer. */
+export type Found = { about: string; pictures: boolean; cards: { title: string; url: string; picture: string | null }[] };
 export type Skill = { id: string; name: string; group: string; about: string; example: string; text: string; on: boolean; own: boolean };
 /** How Eden goes about the next answer. */
 export type Mode = "auto" | "browse" | "research" | "think";
-export type Chat = { id: number; title: string; updated: number };
+export type Chat = { id: number; title: string; updated: number; pinned: boolean; folder: number | null };
+export type ChatFolder = { id: number; name: string };
+/** What the user can change on the page "Settings". */
+export type Choices = {
+  name: string;
+  home: string;
+  about_me: string;
+  answers: "short" | "normal" | "long";
+  text_size: number;
+  island: boolean;
+  sounds: boolean;
+  speak_reminders: boolean;
+  follow_up_seconds: number;
+  /** "07:30", or empty for no briefing. */
+  briefing: string;
+  check_updates: boolean;
+};
+/** Text that is selected in another app. */
+export type Selected = { app: string; text: string };
+/** A chat in which something was found, and the message it is in. */
+export type Hit = { chat: number; title: string; text: string; message: number | null };
+/** A service that a key opens. */
+export type Service = { id: string; name: string; about: string; free: boolean; search: boolean; saved: boolean; model: string };
+export type Theme = "system" | "light" | "dark";
 export type Look = "waiting" | "listening" | "thinking" | "asking" | "speaking" | "muted" | "problem";
-type Step = { tool: "search" | "read" | "weather" | "open" | "find" | "sound" | "screen" | "look" | "think" | "file" | "wait"; about: string };
+type Step = { tool: "search" | "pictures" | "read" | "weather" | "open" | "find" | "sound" | "screen" | "look" | "think" | "file" | "wait" | "calendar" | "offline"; about: string };
 export type Question = { title: string; detail: string; note: string; yes: string };
 export type Deed = { at: number; what: string; outcome: string };
 
-const pages = ["chat", "keys", "activity", "memory", "reminders", "voice", "folders", "skills", "about", "welcome"] as const;
+const pages = ["chat", "keys", "local", "activity", "memory", "reminders", "voice", "folders", "skills", "about", "welcome", "settings", "calendar"] as const;
 export type Page = (typeof pages)[number];
 
 type Show =
-  | { kind: "opened"; id: number | null; messages: Message[]; answer: string | null; sources: Source[]; thoughts: Thought[] }
+  | { kind: "opened"; id: number | null; messages: Message[]; answer: string | null; sources: Source[]; thoughts: Thought[]; place: string | null }
+  | { kind: "place"; place: string | null }
+  | { kind: "selected"; selected: Selected | null }
+  | { kind: "draft"; app: string }
   | { kind: "request"; id: number; text: string; pictures: string[] }
   | { kind: "thoughts"; thoughts: Thought[] }
   | { kind: "delta"; text: string }
   | { kind: "step"; step: Step }
   | { kind: "sources"; sources: Source[] }
+  | { kind: "found"; found: Found | null; fresh: boolean }
   | { kind: "ask"; id: number; question: Question; number: number | null }
   | { kind: "settled" }
   | { kind: "done" }
   | { kind: "notice"; text: string; needs_key: boolean }
+  | { kind: "instead"; text: string }
   | { kind: "status"; look: Look; text: string }
   | { kind: "noted" }
   | { kind: "page"; page: Page };
@@ -46,17 +76,37 @@ export const eden = $state({
   /** The answer that is being written, or null. */
   answer: null as string | null,
   sources: [] as Source[],
+  found: null as Found | null,
+  /** Whether the island is open to show that. */
+  open: false,
+  /** The pictures that belong to the answer that is being written. */
+  pictures: [] as string[],
   /** The steps to the answer that is being written. */
   thoughts: [] as Thought[],
   step: "",
   /** What Eden may only do once the user allows it. With a number, "allow" and the number may be said instead of clicking. */
   ask: null as { id: number; question: Question; number: number | null } | null,
   notice: null as { text: string; needsKey: boolean } | null,
+  /** Why another model than the chosen one has answered. */
+  instead: "",
   look: "waiting" as Look,
   status: "",
   /** How loud the microphone is while Eden listens, from 0 to 1. */
   level: 0,
   chats: [] as Chat[],
+  chatFolders: [] as ChatFolder[],
+  /** The chat folder for a chat that has no message yet. */
+  folder: null as number | null,
+  /** The folder on this computer that the open chat is about. */
+  place: null as string | null,
+  /** What the next message is about. */
+  selected: null as Selected | null,
+  /** The app in which an answer can replace what is selected there. */
+  draft: null as string | null,
+  /** The message that a search has found, by its place in the chat. */
+  jump: null as number | null,
+  choices: null as Choices | null,
+  theme: (localStorage.getItem("theme") ?? "system") as Theme,
   view: pages.find((page) => location.hash === `#${page}`) ?? ((localStorage.getItem("welcomed") ? "chat" : "welcome") as Page),
   /** Counts up when memories or reminders have changed. */
   noted: 0,
@@ -64,17 +114,29 @@ export const eden = $state({
   panel: null as Source[] | null,
   /** Is there any language model, through a key or on this computer? */
   canAnswer: true,
+  /** Counts up when a key or a model on this computer has changed. */
+  models: 0,
   /** The skill for the next message. */
   skill: null as Skill | null,
   aloud: localStorage.getItem("aloud") === "yes",
 });
 
 export async function loadChats() {
-  eden.chats = await invoke<Chat[]>("chats");
+  [eden.chats, eden.chatFolders] = await Promise.all([invoke<Chat[]>("chats"), invoke<ChatFolder[]>("chat_folders")]);
 }
 
+/** Also before the first page is drawn, so that it does not flash. */
+export function setTheme(theme: Theme) {
+  eden.theme = theme;
+  localStorage.setItem("theme", theme);
+  if (theme === "system") delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = theme;
+}
+setTheme(eden.theme);
+
 export async function loadKeys() {
-  const all = await invoke<{ id: string; saved: boolean }[]>("key_status");
+  const all = await invoke<Service[]>("services");
+  eden.models++;
   eden.canAnswer = await invoke<boolean>("can_answer");
   return all;
 }
@@ -95,6 +157,7 @@ setInterval(async () => {
 
 function describe(step: Step) {
   if (step.tool === "search") return `Searching the web for “${step.about}”`;
+  if (step.tool === "pictures") return `Looking for pictures of “${step.about}”`;
   if (step.tool === "read") return `Reading ${site(step.about)}`;
   if (step.tool === "weather") return `Checking the weather in ${step.about}`;
   if (step.tool === "open") return `Opening ${step.about.includes("://") ? site(step.about) : step.about}`;
@@ -117,17 +180,37 @@ function receive(show: Show) {
   switch (show.kind) {
     case "opened":
       eden.id = show.id;
+      [eden.folder, newIn] = [newIn, null];
+      eden.place = show.place;
+      [eden.jump, jumpTo] = [jumpTo, null];
+      eden.draft = null;
+      eden.instead = "";
       eden.messages = show.messages;
       eden.answer = show.answer;
       eden.sources = show.sources;
       eden.thoughts = show.thoughts;
       eden.step = "";
+      eden.found = null;
+      eden.open = false;
+      eden.pictures = [];
       eden.notice = null;
       eden.panel = null;
       loadChats();
       break;
+    case "place":
+      eden.place = show.place;
+      break;
+    case "selected":
+      eden.selected = show.selected;
+      if (show.selected) eden.view = "chat";
+      break;
+    case "draft":
+      eden.draft = show.app;
+      break;
     case "request":
       eden.id = show.id;
+      eden.jump = null;
+      eden.instead = "";
       eden.messages.push({ mine: true, text: show.text, sources: [], pictures: show.pictures, thoughts: [] });
       eden.answer = "";
       eden.sources = [];
@@ -149,6 +232,12 @@ function receive(show: Show) {
     case "sources":
       eden.sources = show.sources;
       break;
+    case "found":
+      // What was there stays in the island while it closes.
+      if (show.found) eden.found = show.found;
+      if (show.fresh) eden.open = show.found !== null;
+      eden.pictures = show.found?.pictures ? show.found.cards.flatMap((card) => card.picture ?? []) : [];
+      break;
     case "ask":
       eden.ask = { id: show.id, question: show.question, number: show.number };
       eden.view = "chat";
@@ -158,16 +247,20 @@ function receive(show: Show) {
       break;
     case "done":
       if (eden.answer?.trim()) {
-        eden.messages.push({ mine: false, text: eden.answer, sources: eden.sources, pictures: [], thoughts: eden.thoughts });
+        eden.messages.push({ mine: false, text: eden.answer, sources: eden.sources, pictures: eden.pictures, thoughts: eden.thoughts });
       }
       eden.answer = null;
       eden.sources = [];
+      eden.pictures = [];
       eden.thoughts = [];
       eden.step = "";
       loadChats();
       break;
     case "notice":
       eden.notice = { text: show.text, needsKey: show.needs_key };
+      break;
+    case "instead":
+      eden.instead = show.text;
       break;
     case "status":
       eden.look = show.look;
@@ -186,12 +279,31 @@ export function connect() {
   const channel = new core.Channel<Show>();
   channel.onmessage = receive;
   invoke("connect", { channel });
+  invoke<Choices>("choices").then((choices) => (eden.choices = choices));
   loadKeys();
 }
 
-export function openChat(id: number | null) {
+let jumpTo: number | null = null;
+
+/** `message` is the one to show, if a search has found it. */
+export function openChat(id: number | null, message: number | null = null) {
   eden.view = "chat";
+  jumpTo = message;
   invoke("open_chat", { id });
+}
+
+let newIn: number | null = null;
+
+/** Starts a new chat in a chat folder. */
+export function newChatIn(folder: number) {
+  eden.view = "chat";
+  newIn = folder;
+  invoke("new_chat_in", { folder });
+}
+
+/** The open chat is about this folder on the computer, or about none. */
+export function workIn(name: string | null) {
+  return invoke("work_in", { name });
 }
 
 export function openLink(url: string) {

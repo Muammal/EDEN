@@ -1,17 +1,25 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod backup;
+mod briefing;
+mod calendar;
 mod canvas;
 mod clock;
 mod conversation;
 mod dialog;
 mod direct;
+mod found;
+mod ical;
 mod island;
 mod keys;
+mod models;
 mod notebook;
 mod pointer;
 mod screen;
+mod selection;
+mod services;
 mod settings;
+mod sheet;
 mod shelf;
 mod sounds;
 mod startup;
@@ -21,16 +29,21 @@ mod toast;
 mod tools;
 mod tray;
 mod understand;
+mod updates;
+mod usage;
 mod window;
 
+use calendar::Calendars;
 use conversation::{Input, Show, Speech, World};
 use eden_brain::Brain;
 use eden_listen::{Command, Event, Listener};
 use eden_speech::client::Worker;
 use eden_speech::protocol::{ToWorker, Turn};
+use found::Found;
 use island::Island;
 use notebook::Notebook;
-use settings::Settings;
+use serde::Serialize;
+use settings::{Choices, Settings};
 use sounds::Sound;
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -42,6 +55,7 @@ use tauri::{AppHandle, Manager, RunEvent};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 use toast::Click;
 use tray::Look;
+use usage::Usage;
 
 /// Eden starts a second copy of itself with this to hold the speech models.
 const SPEECH_FLAG: &str = "--speech";
@@ -57,13 +71,31 @@ struct Eden {
     store: Arc<Store>,
     notebook: Arc<Notebook>,
     shelf: Arc<shelf::Shelf>,
-    settings: Settings,
+    calendars: Arc<Calendars>,
+    usage: Arc<Usage>,
+    /// For what the window looks up.
+    web: eden_web::Web,
+    settings: Mutex<Settings>,
+    /// The part of them that the user can change in the window.
+    choices: Arc<Mutex<Choices>>,
     /// Who speaks, and how fast.
     voice: Arc<Mutex<(String, f32)>>,
     muted: AtomicBool,
     /// The name of the microphone that is open.
     microphone: Arc<Mutex<String>>,
 }
+
+/// Keys that work in every app.
+#[derive(Clone, Serialize)]
+pub struct Hotkey {
+    what: &'static str,
+    keys: String,
+    /// No other program has them.
+    ready: bool,
+}
+
+#[derive(Default)]
+pub struct Hotkeys(Mutex<Vec<Hotkey>>);
 
 /// Appends one line to `eden.log`. Never logs what was said.
 pub fn log(text: &str) {
@@ -99,7 +131,7 @@ pub fn open_folder() {
 /// Connects the conversation to the tray, the sounds and the listener.
 struct Desktop {
     app: AppHandle,
-    settings: Settings,
+    choices: Arc<Mutex<Choices>>,
     voice: Arc<Mutex<(String, f32)>>,
     island: Island,
     /// The microphone opens right after Eden starts, which should be silent.
@@ -109,7 +141,12 @@ struct Desktop {
 impl World for Desktop {
     fn look(&self, look: Look, text: &str, voice: bool) {
         tray::show(&self.app, look, text);
-        self.island.show(look, voice);
+        let wanted = self.choices.lock().unwrap().island;
+        self.island.show(look, voice && wanted);
+    }
+
+    fn found(&self, found: Option<&Found>, fresh: bool) {
+        self.island.found(found.cloned(), fresh);
     }
 
     fn show(&self, show: Show) {
@@ -128,7 +165,7 @@ impl World for Desktop {
     }
 
     fn sound(&self, sound: Sound) {
-        if self.settings.sounds {
+        if self.choices.lock().unwrap().sounds {
             sounds::play(sound);
         }
     }
@@ -180,6 +217,14 @@ impl World for Desktop {
             window::attention(&self.app, "reminders");
         }
     }
+
+    fn brief(&self, text: &str) {
+        let app = self.app.clone();
+        let shown = toast::tell("Your day", text, move || window::open(&app, "calendar"));
+        if let Err(error) = shown {
+            log(&format!("problem: no notification: {error}"));
+        }
+    }
 }
 
 struct Process(Worker);
@@ -190,11 +235,23 @@ impl Speech for Process {
     }
 }
 
-/// Uses the keys as they are now saved.
+fn brain(settings: &Settings, usage: &Arc<Usage>) -> Brain {
+    let usage = usage.clone();
+    Brain::new(services::providers(settings))
+        .chosen(services::has_chosen(settings))
+        .counted(move |used| usage.count(&used))
+}
+
+/// The web, with every search service that has a key.
+fn web() -> eden_web::Web {
+    eden_web::Web::new(services::searches()).logged(log)
+}
+
+/// Uses the keys and models as they are now saved.
 pub fn reload_brain(app: &AppHandle) {
     if let Some(eden) = app.try_state::<Eden>() {
-        let brain = Brain::new(keys::providers(&eden.settings));
-        let _ = eden.conversation.send(Input::Brain(brain, keys::web()));
+        let brain = brain(&eden.settings.lock().unwrap(), &eden.usage);
+        let _ = eden.conversation.send(Input::Brain(brain, web()));
     }
 }
 
@@ -208,7 +265,13 @@ fn start(app: &AppHandle) -> anyhow::Result<()> {
     });
     let notebook = Arc::new(Notebook::open(&data.join("memory.db"))?);
     let shelf = Arc::new(shelf::Shelf::open(&data.join("shelf.json"))?);
-    let (island, start_island) = Island::start();
+    let calendars = Arc::<Calendars>::default();
+    let usage = Arc::new(Usage::open(data.join("usage.json")));
+    let (island, start_island) = Island::start(|url| {
+        if let Err(error) = window::open_in_browser(url) {
+            log(&format!("problem: a result was not opened: {error}"));
+        }
+    });
     // A voice from an older version may be gone.
     let known = eden_speech::engine::VOICES.contains(&settings.voice.as_str());
     let name = if known {
@@ -217,23 +280,22 @@ fn start(app: &AppHandle) -> anyhow::Result<()> {
         eden_speech::engine::BEST_VOICE
     };
     let voice = Arc::new(Mutex::new((name.to_owned(), settings.voice_speed)));
+    let choices = Arc::new(Mutex::new(settings.choices()));
     let conversation = conversation::start(
         Desktop {
             app: app.clone(),
-            settings: settings.clone(),
+            choices: choices.clone(),
             voice: voice.clone(),
             island,
             ready_before: AtomicBool::new(false),
         },
         conversation::Config {
             waiting: "waiting for \"Hey Eden\"".into(),
-            follow_up: Duration::from_secs_f32(settings.follow_up_seconds.clamp(0.0, 60.0)),
             interrupt_with_voice: settings.interrupt_with_voice,
             unload_after: Duration::from_secs_f32(
                 settings.unload_minutes.clamp(0.0, 1440.0) * 60.0,
             ),
-            home: settings.home.clone(),
-            speak_reminders: settings.speak_reminders,
+            choices: settings.choices(),
             controller: eden_hands::noca::installed(&data)
                 .filter(|_| settings.control_apps)
                 .map(|program| tools::Controller {
@@ -245,11 +307,12 @@ fn start(app: &AppHandle) -> anyhow::Result<()> {
                 show: pointer::show,
                 sight: tools::window_in_front,
             },
+            calendars: calendars.clone(),
             shelf: shelf.clone(),
             replaced: data.join("replaced"),
         },
-        Brain::new(keys::providers(&settings)),
-        keys::web(),
+        brain(&settings, &usage),
+        web(),
         store.clone(),
         notebook.clone(),
     )?;
@@ -278,14 +341,18 @@ fn start(app: &AppHandle) -> anyhow::Result<()> {
         store,
         notebook,
         shelf,
-        settings: settings.clone(),
+        calendars,
+        usage,
+        web: eden_web::Web::new(Vec::new()),
+        settings: Mutex::new(settings.clone()),
+        choices,
         voice,
         muted: AtomicBool::new(false),
         microphone,
     });
 
     // A hotkey that another app already owns should not stop Eden from starting.
-    let bind = |keys: &str, action: fn(&AppHandle, ShortcutState)| {
+    let bind = |what, keys: &str, action: fn(&AppHandle, ShortcutState)| {
         let result = keys
             .parse::<Shortcut>()
             .map_err(|e| e.to_string())
@@ -294,7 +361,7 @@ fn start(app: &AppHandle) -> anyhow::Result<()> {
                     .on_shortcut(shortcut, move |app, _, event| action(app, event.state))
                     .map_err(|e| e.to_string())
             });
-        match result {
+        let ready = match result {
             Ok(()) => {
                 log(&format!("hotkey {keys} ready"));
                 true
@@ -303,9 +370,15 @@ fn start(app: &AppHandle) -> anyhow::Result<()> {
                 log(&format!("problem: hotkey {keys} is unavailable: {error}"));
                 false
             }
-        }
+        };
+        app.state::<Hotkeys>().0.lock().unwrap().push(Hotkey {
+            what,
+            keys: keys.replace("Super", "Win"),
+            ready,
+        });
+        ready
     };
-    let talk_ready = bind(&settings.talk_hotkey, |app, state| {
+    let talk_ready = bind("talk", &settings.talk_hotkey, |app, state| {
         if let Some(eden) = app.try_state::<Eden>() {
             eden.listener.send(match state {
                 ShortcutState::Pressed => Command::TalkPressed,
@@ -322,11 +395,19 @@ fn start(app: &AppHandle) -> anyhow::Result<()> {
             format!("{keys} is used by another program")
         },
     );
-    bind(&settings.mute_hotkey, |app, state| {
+    bind("mute", &settings.mute_hotkey, |app, state| {
         if state == ShortcutState::Pressed {
             toggle_mute(app);
         }
     });
+    bind("selection", &settings.selection_hotkey, |app, state| {
+        if let Some(eden) = app.try_state::<Eden>() {
+            if state == ShortcutState::Pressed {
+                selection::read(&eden.conversation);
+            }
+        }
+    });
+    updates::watch(app);
     Ok(())
 }
 
@@ -353,7 +434,11 @@ fn main() {
         }))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
-            keys::key_status,
+            services::services,
+            services::service_models,
+            services::set_service_model,
+            services::chat_models,
+            services::use_chat_model,
             keys::save_key,
             keys::remove_key,
             keys::open_key_page,
@@ -381,6 +466,36 @@ fn main() {
             window::open_chat,
             window::chats,
             window::delete_chat,
+            window::search_chats,
+            window::usage,
+            window::offline_models,
+            window::use_offline,
+            window::start_ollama,
+            window::find_models,
+            window::install_model,
+            window::installing,
+            window::cancel_install,
+            window::remove_model,
+            window::calendars,
+            window::add_calendar,
+            window::remove_calendar,
+            window::agenda,
+            window::news,
+            window::open_update,
+            window::hotkeys,
+            window::drop_selected,
+            window::put_back,
+            window::rename_chat,
+            window::pin_chat,
+            window::move_chat,
+            window::new_chat_in,
+            window::chat_folders,
+            window::add_chat_folder,
+            window::rename_chat_folder,
+            window::delete_chat_folder,
+            window::work_in,
+            window::choices,
+            window::choose,
             window::open_link,
             window::folders,
             window::add_folder,
@@ -398,6 +513,9 @@ fn main() {
             }
             log("starting");
             app.manage(window::Line::default());
+            app.manage(Hotkeys::default());
+            app.manage(updates::Newest::default());
+            app.manage(models::Installer::default());
             tray::build(app)?;
             if let Err(error) = start(app) {
                 log(&format!("problem: {error:#}"));

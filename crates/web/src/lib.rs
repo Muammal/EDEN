@@ -3,27 +3,33 @@
 //! Everything found here goes back to the language model as plain text, cut
 //! short, because free plans allow only a few thousand tokens a minute.
 
+pub mod models;
 mod page;
+mod pictures;
 mod research;
+pub mod search;
 
 use dom_query::Document;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::net::{IpAddr, ToSocketAddrs};
+use std::sync::Arc;
 use std::time::Duration;
-use ureq::http::Uri;
+use ureq::http::{Response, Uri};
+use ureq::Body;
 
-pub use research::Finding;
+pub use pictures::Picture;
+pub use research::{site, Finding};
 
-const TAVILY: &str = "https://api.tavily.com";
-const DUCKDUCKGO: &str = "https://html.duckduckgo.com/html/";
 const PLACES: &str = "https://geocoding-api.open-meteo.com/v1/search";
+const GITHUB: &str = "https://api.github.com";
 const FORECAST: &str = "https://api.open-meteo.com/v1/forecast";
 
 const RESULTS: usize = 5;
 const SNIPPET_CHARS: usize = 420;
 const PAGE_CHARS: usize = 7000;
 const PAGE_BYTES: u64 = 3 << 20;
+const CALENDAR_BYTES: u64 = 20 << 20;
 
 /// Something an answer was based on.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -36,68 +42,47 @@ pub struct Source {
 #[derive(Clone)]
 pub struct Web {
     agent: ureq::Agent,
-    tavily_key: Option<String>,
+    /// Search services, best first.
+    keys: Vec<search::Key>,
+    memory: Arc<search::Memory>,
+    log: Option<Log>,
 }
+
+type Log = Arc<dyn Fn(&str) + Send + Sync>;
 
 type Result<T> = std::result::Result<T, String>;
 
 impl Web {
-    /// Without a Tavily key, searches go to DuckDuckGo's plain web page.
-    pub fn new(tavily_key: Option<String>) -> Self {
+    /// Without any key, only the search services that need none are asked.
+    pub fn new(keys: Vec<search::Key>) -> Self {
         Self {
             agent: agent(),
-            tavily_key,
+            keys,
+            memory: Arc::default(),
+            log: None,
         }
     }
 
+    /// Reports which search service did not answer, and never what for.
+    pub fn logged(mut self, log: impl Fn(&str) + Send + Sync + 'static) -> Self {
+        self.log = Some(Arc::new(log));
+        self
+    }
+
+    fn tell(&self, line: &str) {
+        if let Some(log) = &self.log {
+            log(line);
+        }
+    }
+
+    /// The best results, each with an excerpt.
     pub fn search(&self, query: &str) -> Result<Vec<Source>> {
-        let results = match &self.tavily_key {
-            Some(key) => self
-                .tavily(key, query)
-                .or_else(|_| self.duckduckgo(query))?,
-            None => self.duckduckgo(query)?,
-        };
-        if results.is_empty() {
-            return Err("the search found nothing".into());
+        let mut found = self.find(query)?;
+        if found.iter().all(|s| s.text.is_empty()) {
+            found = self.with_excerpts(query, found);
         }
-        Ok(results)
-    }
-
-    fn tavily(&self, key: &str, query: &str) -> Result<Vec<Source>> {
-        let body = json!({ "query": query, "max_results": RESULTS });
-        let mut response = self
-            .agent
-            .post(format!("{TAVILY}/search"))
-            .header("Authorization", format!("Bearer {key}"))
-            .header("Content-Type", "application/json")
-            .send(body.to_string())
-            .map_err(offline)?;
-        let answer = json_body(&mut response)?;
-        let results = answer["results"].as_array().ok_or("unexpected answer")?;
-        Ok(results
-            .iter()
-            .filter_map(|r| {
-                source(
-                    r["title"].as_str()?,
-                    r["url"].as_str()?,
-                    r["content"].as_str()?,
-                )
-            })
-            .collect())
-    }
-
-    fn duckduckgo(&self, query: &str) -> Result<Vec<Source>> {
-        let mut response = self
-            .agent
-            .get(DUCKDUCKGO)
-            .query("q", query)
-            .call()
-            .map_err(offline)?;
-        if response.status() != 200 {
-            return Err("the search service is not answering right now".into());
-        }
-        let html = response.body_mut().read_to_string().map_err(offline)?;
-        Ok(duckduckgo_results(&html))
+        found.truncate(RESULTS);
+        Ok(found)
     }
 
     /// The readable text of a public web page.
@@ -107,12 +92,12 @@ impl Web {
         Ok(page)
     }
 
-    /// A public web page with all of its text, and the links in it.
-    fn read_all(&self, address: &str) -> Result<(Source, Vec<page::Link>)> {
+    /// Whatever is at a public address, and where it was found in the end.
+    fn fetch(&self, address: &str) -> Result<(Uri, Response<Body>)> {
         let mut uri: Uri = address.parse().map_err(|_| "that is not a web address")?;
         for _ in 0..5 {
             check_public(&uri)?;
-            let mut response = self.agent.get(uri.clone()).call().map_err(offline)?;
+            let response = self.agent.get(uri.clone()).call().map_err(offline)?;
             let status = response.status();
             if status.is_redirection() {
                 let to = response
@@ -126,38 +111,107 @@ impl Web {
             if !status.is_success() {
                 return Err(format!("the page answered with error {}", status.as_u16()));
             }
-            let kind = response
-                .body()
-                .mime_type()
-                .unwrap_or("text/html")
-                .to_owned();
-            if !kind.starts_with("text/") && !kind.contains("html") && !kind.contains("json") {
-                return Err(format!("the page is a file of type {kind}, not text"));
-            }
-            let text = response
-                .body_mut()
-                .with_config()
-                .limit(PAGE_BYTES)
-                .lossy_utf8(true)
-                .read_to_string()
-                .map_err(|_| "the page is too large or broke off")?;
-            let url = uri.to_string();
-            let (title, text, links) = if kind.contains("html") {
-                let (title, readable) = page::readable(&text, &url);
-                (title, readable, page::links(&text, &uri))
-            } else {
-                (url.clone(), text, Vec::new())
-            };
-            if text.trim().is_empty() {
-                return Err("the page has no readable text".into());
-            }
-            return Ok((Source { title, url, text }, links));
+            return Ok((uri, response));
         }
         Err("the page keeps redirecting".into())
     }
 
+    /// A public web page with all of its text, and the links in it.
+    fn read_all(&self, address: &str) -> Result<(Source, Vec<page::Link>)> {
+        let (uri, mut response) = self.fetch(address)?;
+        let kind = response
+            .body()
+            .mime_type()
+            .unwrap_or("text/html")
+            .to_owned();
+        if !kind.starts_with("text/") && !kind.contains("html") && !kind.contains("json") {
+            return Err(format!("the page is a file of type {kind}, not text"));
+        }
+        let text = response
+            .body_mut()
+            .with_config()
+            .limit(PAGE_BYTES)
+            .lossy_utf8(true)
+            .read_to_string()
+            .map_err(|_| "the page is too large or broke off")?;
+        let url = uri.to_string();
+        let (title, text, links) = if kind.contains("html") {
+            let (title, readable) = page::readable(&text, &url);
+            (title, readable, page::links(&text, &uri))
+        } else {
+            (url.clone(), text, Vec::new())
+        };
+        if text.trim().is_empty() {
+            return Err("the page has no readable text".into());
+        }
+        Ok((Source { title, url, text }, links))
+    }
+
+    /// The calendar at this address, which is private. No error repeats it.
+    pub fn calendar(&self, address: &str) -> Result<String> {
+        let (_, mut response) = self.fetch(address).map_err(|why| match why.as_str() {
+            "the page answered with error 401"
+            | "the page answered with error 403"
+            | "the page answered with error 404" => {
+                "there is no calendar at this address any more".into()
+            }
+            _ => why.replace("the page", "the calendar"),
+        })?;
+        let body = response.body_mut().with_config();
+        let text = body.limit(CALENDAR_BYTES).lossy_utf8(true).read_to_string();
+        text.map_err(|_| "the calendar is too large or broke off".into())
+    }
+
+    /// The version of the newest release of this project on GitHub, or `None` if
+    /// there is none.
+    pub fn newest_release(&self, project: &str) -> Result<Option<String>> {
+        Ok(self.release(project, "latest")?.map(|(version, _)| version))
+    }
+
+    /// The version and the day, as "2026-12-31", of one release: "latest", or
+    /// "tags/" and its name.
+    pub fn release(&self, project: &str, which: &str) -> Result<Option<(String, String)>> {
+        let mut response = self
+            .agent
+            .get(format!("{GITHUB}/repos/{project}/releases/{which}"))
+            .header("Accept", "application/vnd.github+json")
+            .call()
+            .map_err(offline)?;
+        if response.status() == 404 {
+            return Ok(None);
+        }
+        let answer = json_body(&mut response)?;
+        let version = answer["tag_name"].as_str().ok_or("unexpected answer")?;
+        let day = answer["published_at"].as_str().unwrap_or_default();
+        Ok(Some((
+            version.chars().take(30).collect(),
+            day.chars().take(10).collect(),
+        )))
+    }
+
     /// Current weather and a three-day forecast.
     pub fn weather(&self, place: &str) -> Result<Source> {
+        let (spot, data) = self.forecast(place)?;
+        let where_ = ["name", "admin1", "country"]
+            .iter()
+            .filter_map(|k| spot[k].as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        Ok(Source {
+            title: format!("Weather in {where_}"),
+            url: "https://open-meteo.com/".into(),
+            text: weather_text(&data).ok_or("unexpected answer")?,
+        })
+    }
+
+    /// Today's weather for the end of a sentence, such as "rain and 3 degrees".
+    pub fn today(&self, place: &str) -> Result<String> {
+        let (_, data) = self.forecast(place)?;
+        Ok(today_text(&data).ok_or("unexpected answer")?)
+    }
+
+    /// The place that was found, and its weather.
+    fn forecast(&self, place: &str) -> Result<(Value, Value)> {
         // The search knows places by name only, not "Berlin, Germany".
         let name = place.split(',').next().unwrap_or(place).trim();
         let mut response = self
@@ -187,31 +241,7 @@ impl Web {
             .query("forecast_days", "3")
             .call()
             .map_err(offline)?;
-        let data = json_body(&mut response)?;
-        let where_ = ["name", "admin1", "country"]
-            .iter()
-            .filter_map(|k| spot[k].as_str())
-            .collect::<Vec<_>>()
-            .join(", ");
-        Ok(Source {
-            title: format!("Weather in {where_}"),
-            url: "https://open-meteo.com/".into(),
-            text: weather_text(&data).ok_or("unexpected answer")?,
-        })
-    }
-}
-
-/// Checks a Tavily key without searching.
-pub fn check_tavily_key(key: &str) -> std::result::Result<(), Option<String>> {
-    let response = agent()
-        .get(format!("{TAVILY}/usage"))
-        .header("Authorization", format!("Bearer {key}"))
-        .call()
-        .map_err(|_| Some("could not be reached".to_owned()))?;
-    match response.status().as_u16() {
-        200..=299 | 429 => Ok(()),
-        401 | 403 => Err(None),
-        code => Err(Some(format!("answered with error {code}"))),
+        Ok((spot.clone(), json_body(&mut response)?))
     }
 }
 
@@ -237,7 +267,7 @@ fn offline(_: ureq::Error) -> String {
     "could not be reached".into()
 }
 
-fn json_body(response: &mut ureq::http::Response<ureq::Body>) -> Result<Value> {
+fn json_body(response: &mut Response<Body>) -> Result<Value> {
     if !response.status().is_success() {
         return Err(format!(
             "answered with error {}",
@@ -380,6 +410,34 @@ fn weather_text(data: &Value) -> Option<String> {
     Some(text)
 }
 
+/// Plain words, because it is read aloud.
+fn today_text(data: &Value) -> Option<String> {
+    let (now, day) = (&data["current"], &data["daily"]);
+    let sky_now = match sky(now["weather_code"].as_u64()?) {
+        "fog" => "foggy",
+        "drizzle" => "drizzling",
+        "rain" => "raining",
+        "heavy rain" => "raining heavily",
+        "freezing rain" => "raining, and the rain freezes,",
+        "snow" => "snowing",
+        "heavy snow" => "snowing heavily",
+        "thunderstorms" | "thunderstorms with hail" => "stormy, with thunder,",
+        other => other,
+    };
+    let round = |value: &Value| Some(value.as_f64()?.round() as i64);
+    let mut text = format!(
+        "{sky_now} and {} degrees now. Today it will be between {} and {}",
+        round(&now["temperature_2m"])?,
+        round(&day["temperature_2m_min"][0])?,
+        round(&day["temperature_2m_max"][0])?,
+    );
+    let wet = round(&day["precipitation_probability_max"][0]).unwrap_or(0);
+    if wet >= 20 {
+        text += &format!(", with a {wet} percent chance of rain or snow");
+    }
+    Some(text)
+}
+
 /// WMO weather codes in words.
 fn sky(code: u64) -> &'static str {
     match code {
@@ -403,6 +461,7 @@ fn sky(code: u64) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn private_addresses_are_refused() {
@@ -418,7 +477,7 @@ mod tests {
             "file:///c:/windows/win.ini",
             "ftp://example.com/",
         ] {
-            assert!(Web::new(None).read(a).is_err(), "{a}");
+            assert!(Web::new(Vec::new()).read(a).is_err(), "{a}");
             assert!(
                 a.parse::<Uri>().is_err() || check_public(&a.parse().unwrap()).is_err(),
                 "{a}"
@@ -467,7 +526,7 @@ mod tests {
     #[test]
     #[ignore]
     fn live() {
-        let web = Web::new(None);
+        let web = Web::new(Vec::new());
         for s in web.search("Tauri 2 release notes").unwrap() {
             println!("- {} | {}\n    {}", s.title, s.url, s.text);
         }

@@ -159,6 +159,8 @@ pub enum Quick {
     Media(Media),
     /// Point at the control with this name.
     Show(String),
+    /// Tell the user what the day brings.
+    Briefing,
 }
 
 impl Quick {
@@ -183,7 +185,7 @@ impl Quick {
             Self::Media(Media::PlayPause) => "Press play/pause".into(),
             Self::Media(Media::Next) => "Skip to the next track".into(),
             Self::Media(Media::Previous) => "Go back a track".into(),
-            Self::Show(_) => return None,
+            Self::Show(_) | Self::Briefing => return None,
         })
     }
 }
@@ -268,6 +270,24 @@ pub fn quick(text: &str) -> Option<Quick> {
         | "take a screen shot"
         | "make a screenshot"
         | "take a screenshot of the screen" => Quick::Screenshot,
+        "good morning"
+        | "briefing"
+        | "my briefing"
+        | "morning briefing"
+        | "daily briefing"
+        | "give me my briefing"
+        | "give me my morning briefing"
+        | "give me the briefing"
+        | "what's my day like"
+        | "what does my day look like"
+        | "how does my day look"
+        | "what's on today"
+        | "what is on today"
+        | "what's up today"
+        | "what do i have today"
+        | "what's on my calendar today"
+        | "what is on my calendar today"
+        | "what's in my calendar today" => Quick::Briefing,
         "louder" | "volume up" | "turn it up" | "turn up the volume" | "turn the volume up" => {
             Quick::Louder(louder)
         }

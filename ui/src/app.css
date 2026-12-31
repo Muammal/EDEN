@@ -12,6 +12,10 @@
   --on-picked: light-dark(var(--eden-color-light), var(--eden-color-night));
 }
 
+/* The theme the user has chosen instead of the one of Windows. */
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+
 /* Night in either theme: the menu and the home view. */
 .night {
   color-scheme: dark;
@@ -89,6 +93,37 @@ input, select {
 }
 input::placeholder { color: var(--eden-muted); opacity: 1; }
 option { background: var(--eden-bg); color: var(--eden-text); }
+
+/* On or off. */
+.switch { display: flex; align-items: center; gap: 10px; cursor: pointer; }
+.switch span { width: 28px; flex: none; }
+.switch input {
+  appearance: none;
+  flex: none;
+  width: 46px;
+  min-height: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 14px;
+  background: var(--eden-surface);
+  border: 2px solid var(--eden-muted);
+  position: relative;
+  cursor: pointer;
+  transition: background var(--eden-fast);
+}
+.switch input::before {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--eden-muted);
+  transition: transform var(--eden-fast);
+}
+.switch input:checked { background: var(--eden-color-gold); border-color: var(--eden-color-gold); }
+.switch input:checked::before { background: var(--eden-color-night); transform: translateX(18px); }
 
 /* What came of an action. Good and bad differ by sign and words, not by colour. */
 .told, .error {

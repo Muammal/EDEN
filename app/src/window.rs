@@ -2,13 +2,21 @@
 //! engine uses no memory the rest of the time.
 
 use crate::backup::{self, Count};
+use crate::calendar::Listed as ListedCalendar;
 use crate::clock::{self, Local};
 use crate::conversation::{Input, Show, Written};
 use crate::dialog;
+use crate::ical::Event;
+use crate::models::{self, Installer};
 use crate::notebook::{Memory, Reminder, Repeat};
+use crate::services;
+use crate::settings::Choices;
 use crate::shelf::Listed;
-use crate::store::{Chat, Deed};
-use crate::Eden;
+use crate::store::{Chat, ChatFolder, Deed, Hit};
+use crate::updates::{self, News};
+use crate::usage::Used;
+use crate::{Eden, Hotkey, Hotkeys};
+use eden_brain::offline::{self, Model};
 use eden_listen::Command;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -70,6 +78,10 @@ pub fn open(app: &AppHandle, page: &'static str) {
         match result {
             Ok(window) => {
                 paint_title_bar(&window);
+                if let Some(eden) = app.try_state::<Eden>() {
+                    let size = eden.choices.lock().unwrap().text_size;
+                    let _ = window.set_zoom(size.into());
+                }
                 let handle = app.clone();
                 window.on_window_event(move |event| {
                     if let WindowEvent::Destroyed = event {
@@ -160,18 +172,47 @@ pub fn folders(eden: State<Eden>) -> Vec<(String, String)> {
         .collect()
 }
 
+/// Returns what the new folder is called, or `None` if the user cancels.
 #[tauri::command(async)]
-pub fn add_folder(eden: State<Eden>, window: WebviewWindow) -> Result<(), String> {
+pub fn add_folder(eden: State<Eden>, window: WebviewWindow) -> Result<Option<String>, String> {
     let add = || match dialog::folder(window.hwnd()?.0 as isize)? {
-        Some(path) => eden.shelf.add_folder(&path),
-        None => Ok(()),
+        Some(path) => eden.shelf.add_folder(&path).map(Some),
+        None => Ok(None),
     };
     add().map_err(|e: anyhow::Error| e.to_string())
 }
 
+/// The open chat is about this added folder, or about none.
+#[tauri::command]
+pub fn work_in(eden: State<Eden>, name: Option<String>) {
+    tell(&eden, Input::Place(name));
+}
+
+#[tauri::command]
+pub fn choices(eden: State<Eden>) -> Choices {
+    eden.choices.lock().unwrap().clone()
+}
+
+/// Keeps what the user has chosen, and returns it as it was understood.
+#[tauri::command(async)]
+pub fn choose(
+    eden: State<Eden>,
+    window: WebviewWindow,
+    choices: Choices,
+) -> Result<Choices, String> {
+    let choices = choices.tidy();
+    crate::settings::save_choices(&choices).map_err(|e| e.to_string())?;
+    eden.choices.lock().unwrap().clone_from(&choices);
+    tell(&eden, Input::Choices(choices.clone()));
+    let _ = window.set_zoom(choices.text_size.into());
+    Ok(choices)
+}
+
 #[tauri::command(async)]
 pub fn remove_folder(eden: State<Eden>, name: String) -> Result<(), String> {
-    eden.shelf.remove_folder(&name).map_err(|e| e.to_string())
+    eden.shelf.remove_folder(&name).map_err(|e| e.to_string())?;
+    tell(&eden, Input::Places);
+    Ok(())
 }
 
 #[tauri::command(async)]
@@ -205,7 +246,7 @@ pub fn remove_skill(eden: State<Eden>, id: String) -> Result<(), String> {
 /// Is any language model set up?
 #[tauri::command(async)]
 pub fn can_answer(eden: State<Eden>) -> bool {
-    !crate::keys::providers(&eden.settings).is_empty()
+    !services::providers(&eden.settings.lock().unwrap()).is_empty()
 }
 
 #[tauri::command]
@@ -394,6 +435,224 @@ pub fn open_chat(eden: State<Eden>, id: Option<i64>) {
 #[tauri::command(async)]
 pub fn chats(eden: State<Eden>) -> Result<Vec<Chat>, String> {
     eden.store.chats().map_err(|e| e.to_string())
+}
+
+/// The chats in which all of these words are.
+#[tauri::command(async)]
+pub fn search_chats(eden: State<Eden>, words: String) -> Result<Vec<Hit>, String> {
+    eden.store.search(&words).map_err(|e| e.to_string())
+}
+
+/// How many of the free requests are left, for the models that are set up.
+#[tauri::command(async)]
+pub fn usage(eden: State<Eden>) -> Vec<Used> {
+    let free = services::free_names(&eden.settings.lock().unwrap());
+    let used = eden.usage.today().into_iter();
+    used.filter(|u| free.contains(&u.name)).collect()
+}
+
+/// The models on this computer.
+#[derive(Serialize)]
+pub struct Offline {
+    /// `None` if Ollama is not running.
+    models: Option<Vec<Model>>,
+    /// Ollama is on this computer.
+    installed: bool,
+    /// The one that steps in, or empty.
+    chosen: String,
+}
+
+#[tauri::command(async)]
+pub fn offline_models(eden: State<Eden>) -> Offline {
+    let settings = eden.settings.lock().unwrap().clone();
+    Offline {
+        models: offline::models(&settings.local_url),
+        installed: ollama().is_some(),
+        chosen: settings.local_model,
+    }
+}
+
+/// Lets this model answer when no other one does, or none if it is empty.
+#[tauri::command(async)]
+pub fn use_offline(app: AppHandle, name: String) -> Result<(), String> {
+    choose_offline(&app, &name)
+}
+
+pub fn choose_offline(app: &AppHandle, name: &str) -> Result<(), String> {
+    let eden = app.state::<Eden>();
+    let mut settings = eden.settings.lock().unwrap();
+    let sees = if name.is_empty() {
+        false
+    } else {
+        let models = offline::models(&settings.local_url).unwrap_or_default();
+        let model = models.into_iter().find(|m| m.name == name);
+        model.ok_or("this model is no longer there")?.sees
+    };
+    crate::settings::save_offline(name, sees).map_err(|e| e.to_string())?;
+    (settings.local_model, settings.local_sees) = (name.into(), sees);
+    drop(settings);
+    crate::reload_brain(app);
+    Ok(())
+}
+
+/// Models on Hugging Face with these words in their name, or the best ones for
+/// this computer.
+#[tauri::command(async)]
+pub fn find_models(eden: State<Eden>, words: String) -> Result<models::Search, String> {
+    let url = eden.settings.lock().unwrap().local_url.clone();
+    models::search(&eden.web, &url, &words)
+}
+
+/// Downloads a model that the user has clicked on.
+#[tauri::command(async)]
+pub fn install_model(
+    app: AppHandle,
+    name: String,
+    title: String,
+    bytes: u64,
+) -> Result<(), String> {
+    models::install(&app, name, title, bytes)
+}
+
+/// The installation that is going on, or the last one.
+#[tauri::command]
+pub fn installing(installer: State<Installer>) -> Option<models::Job> {
+    installer.job()
+}
+
+#[tauri::command]
+pub fn cancel_install(installer: State<Installer>) {
+    installer.cancel();
+}
+
+/// Deletes a model from this computer, after the user has clicked twice.
+#[tauri::command(async)]
+pub fn remove_model(app: AppHandle, eden: State<Eden>, name: String) -> Result<(), String> {
+    let settings = eden.settings.lock().unwrap().clone();
+    offline::remove(&settings.local_url, &name)?;
+    if settings.local_model == name {
+        choose_offline(&app, "")?;
+    }
+    services::gone(&app, None, Some(&name))
+}
+
+pub fn ollama() -> Option<PathBuf> {
+    let programs = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Programs");
+    Some(programs.join("Ollama").join("ollama app.exe")).filter(|p| p.is_file())
+}
+
+/// Starts Ollama if it is installed, and shows where to get it otherwise.
+#[tauri::command(async)]
+pub fn start_ollama() -> Result<(), String> {
+    match ollama() {
+        Some(program) => eden_hands::open(&program.to_string_lossy()).map_err(|e| e.to_string()),
+        None => open_in_browser("https://ollama.com/download"),
+    }
+}
+
+#[tauri::command(async)]
+pub fn calendars(eden: State<Eden>) -> Vec<ListedCalendar> {
+    eden.calendars.list(&eden.web)
+}
+
+/// Returns the name of the calendar, which may be empty.
+#[tauri::command(async)]
+pub fn add_calendar(eden: State<Eden>, address: String) -> Result<String, String> {
+    eden.calendars.add(&eden.web, &address)
+}
+
+#[tauri::command(async)]
+pub fn remove_calendar(eden: State<Eden>, slot: usize) -> Result<(), String> {
+    eden.calendars.remove(slot)
+}
+
+/// The appointments of the next seven days.
+#[tauri::command(async)]
+pub fn agenda(eden: State<Eden>) -> Vec<Event> {
+    let now = clock::now();
+    let end = Local::of(now).and_then(|day| day.at(0, 7).moment());
+    let end = end.unwrap_or(now + 7 * clock::DAY);
+    eden.calendars.between(&eden.web, now, end).0
+}
+
+/// What is known about newer versions, or what GitHub says if `look` is set.
+#[tauri::command(async)]
+pub fn news(app: AppHandle, look: bool) -> Result<Option<News>, String> {
+    match look {
+        true => updates::look(&app).map(Some),
+        false => Ok(updates::known(&app)),
+    }
+}
+
+#[tauri::command(async)]
+pub fn open_update() -> Result<(), String> {
+    updates::open_page()
+}
+
+#[tauri::command]
+pub fn hotkeys(keys: State<Hotkeys>) -> Vec<Hotkey> {
+    keys.0.lock().unwrap().clone()
+}
+
+/// The next request is not about the selected text after all.
+#[tauri::command]
+pub fn drop_selected(eden: State<Eden>) {
+    tell(&eden, Input::Selected(None));
+}
+
+/// Puts an answer in place of the text that is selected in the other app.
+#[tauri::command(async)]
+pub fn put_back(eden: State<Eden>, text: String) -> Result<(), String> {
+    let done = crate::selection::put_back(&text);
+    let (what, outcome) = match &done {
+        Ok(app) => (format!("Replace the selected text in {app}"), "done".into()),
+        Err(why) => ("Replace the selected text".into(), format!("failed: {why}")),
+    };
+    let _ = eden.store.add_deed(&what, &outcome);
+    done.map(drop)
+}
+
+#[tauri::command(async)]
+pub fn rename_chat(eden: State<Eden>, id: i64, name: String) -> Result<(), String> {
+    eden.store.rename(id, &name).map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+pub fn pin_chat(eden: State<Eden>, id: i64, pinned: bool) -> Result<(), String> {
+    eden.store.pin(id, pinned).map_err(|e| e.to_string())
+}
+
+/// Puts a chat into a chat folder, or takes it out.
+#[tauri::command(async)]
+pub fn move_chat(eden: State<Eden>, id: i64, folder: Option<i64>) -> Result<(), String> {
+    eden.store.move_chat(id, folder).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn new_chat_in(eden: State<Eden>, folder: i64) {
+    tell(&eden, Input::NewIn(folder));
+}
+
+#[tauri::command(async)]
+pub fn chat_folders(eden: State<Eden>) -> Result<Vec<ChatFolder>, String> {
+    eden.store.folders().map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+pub fn add_chat_folder(eden: State<Eden>, name: String) -> Result<i64, String> {
+    eden.store.add_folder(&name).map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+pub fn rename_chat_folder(eden: State<Eden>, id: i64, name: String) -> Result<(), String> {
+    let renamed = eden.store.rename_folder(id, &name);
+    renamed.map_err(|e| e.to_string())
+}
+
+/// The chats in it stay.
+#[tauri::command(async)]
+pub fn delete_chat_folder(eden: State<Eden>, id: i64) -> Result<(), String> {
+    eden.store.delete_folder(id).map_err(|e| e.to_string())
 }
 
 #[tauri::command(async)]

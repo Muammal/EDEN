@@ -38,13 +38,25 @@ impl World for Stage {
     fn look(&self, look: Look, _: &str, _: bool) {
         self.note(format!("look {look:?}"));
     }
+    fn found(&self, found: Option<&Found>, fresh: bool) {
+        let cards = found.map_or(0, |f| f.cards.len());
+        self.note(format!("island {cards} {fresh}"));
+    }
     fn show(&self, show: Show) {
         match show {
+            Show::Found { found, fresh } => {
+                let has = |f: Found| f.cards.iter().filter(|c| c.picture.is_some()).count();
+                self.note(format!("found {:?} {fresh}", found.map(has)));
+            }
             Show::Opened { messages, .. } => self.note(format!("opened {}", messages.len())),
             Show::Request { text, .. } => self.note(format!("request {text}")),
             Show::Notice { needs_key, .. } => self.note(format!("notice {needs_key}")),
             Show::Done => self.note("done".into()),
             Show::Ask { id, question, .. } => self.note(format!("ask {id} {}", question.title)),
+            Show::Selected { selected } => {
+                self.note(format!("selected {:?}", selected.map(|s| s.text)))
+            }
+            Show::Draft { app } => self.note(format!("draft {app}")),
             Show::Settled => self.note("settled".into()),
             Show::Step { step } => self.note(format!("{step:?}")),
             _ => {}
@@ -62,6 +74,9 @@ impl World for Stage {
     }
     fn remind(&self, id: i64, title: &str, _: &str) {
         self.note(format!("remind {id} {title}"));
+    }
+    fn brief(&self, text: &str) {
+        self.note(format!("brief {text}"));
     }
     fn listener(&self, command: Command) {
         self.note(match command {
@@ -89,6 +104,10 @@ const DIRECT: Direct = Direct {
     sight: || anyhow::bail!("there is no window in this test"),
 };
 
+fn choices() -> Choices {
+    crate::settings::parse("").unwrap().choices()
+}
+
 fn typed(text: &str) -> Input {
     Input::Typed(Written {
         text: text.into(),
@@ -101,13 +120,12 @@ fn setup() -> (Conversation<Stage>, Stage, Receiver<Input>) {
     let (tx, rx) = channel();
     let config = Config {
         waiting: String::new(),
-        follow_up: Duration::from_secs(6),
         interrupt_with_voice: true,
         unload_after: Duration::ZERO,
-        home: String::new(),
-        speak_reminders: true,
+        choices: choices(),
         controller: None,
         direct: DIRECT,
+        calendars: Arc::default(),
         shelf: Arc::new(Shelf::in_memory()),
         replaced: Default::default(),
     };
@@ -116,7 +134,7 @@ fn setup() -> (Conversation<Stage>, Stage, Receiver<Input>) {
             stage.clone(),
             config,
             Brain::new(vec![]),
-            Web::new(None),
+            Web::new(Vec::new()),
             Arc::new(Store::in_memory().unwrap()),
             Arc::new(Notebook::in_memory()),
             tx,
@@ -395,6 +413,7 @@ fn live() {
             println!("{:7.2} s   {look:?}", self.0.elapsed().as_secs_f32());
             let _ = self.1.send(look);
         }
+        fn found(&self, _: Option<&Found>, _: bool) {}
         fn show(&self, _: Show) {}
         fn attention(&self) {}
         fn muted(&self, _: bool) {}
@@ -403,6 +422,7 @@ fn live() {
             false
         }
         fn remind(&self, _: i64, _: &str, _: &str) {}
+        fn brief(&self, _: &str) {}
         fn listener(&self, _: Command) {}
         fn log(&self, text: &str) {
             println!("{:7.2} s   log: {text}", self.0.elapsed().as_secs_f32());
@@ -446,13 +466,12 @@ fn live() {
     let (looks, seen) = channel();
     let config = Config {
         waiting: "waiting".into(),
-        follow_up: Duration::from_secs(6),
         interrupt_with_voice: true,
         unload_after: Duration::from_secs(2),
-        home: String::new(),
-        speak_reminders: true,
+        choices: choices(),
         controller: None,
         direct: DIRECT,
+        calendars: Arc::default(),
         shelf: Arc::new(Shelf::in_memory()),
         replaced: Default::default(),
     };
@@ -460,7 +479,7 @@ fn live() {
         Live(Instant::now(), looks),
         config,
         brain,
-        eden_web::Web::new(None),
+        eden_web::Web::new(Vec::new()),
         Arc::new(Store::in_memory().unwrap()),
         Arc::new(Notebook::in_memory()),
     )
@@ -645,16 +664,19 @@ fn the_model_is_told_what_to_remember() {
     book.remember("Likes tea").unwrap();
     let text = instructions(&Briefing {
         now: "Monday",
-        home: "",
+        who: &choices(),
         typed: true,
         may_ignore: false,
         apps: true,
         sees: false,
         seeing: false,
+        calendar: false,
+        selected: None,
         mode: Mode::Auto,
         skill: None,
         skills: &[],
         places: &[],
+        chosen_place: false,
         memories: &book.memories().unwrap(),
         rang: &[],
     });
@@ -949,6 +971,74 @@ fn thoughts_and_pictures_are_kept_with_the_chat() {
     assert!(c.thoughts.is_empty() && c.pictures.is_empty());
 }
 
+fn results(urls: &[&str]) -> Found {
+    let source = |url: &&str| Source {
+        title: "T".into(),
+        url: url.to_string(),
+        text: String::new(),
+    };
+    Found::results("bikes", &urls.iter().map(source).collect::<Vec<_>>())
+}
+
+#[test]
+fn results_are_shown_until_the_next_request() {
+    let (mut c, stage, _rx) = setup();
+    answering(&mut c, "which bike?", &["This one."]);
+    stage.take();
+    let picture = Arc::new(vec![1]);
+    c.handle(Input::Found(1, results(&["a", "b"])));
+    c.handle(Input::Picture(1, "b".into(), picture.clone()));
+    // No result has this address.
+    c.handle(Input::Picture(1, "z".into(), picture.clone()));
+    assert_eq!(
+        stage.take(),
+        [
+            "island 2 true",
+            "found Some(0) true",
+            "island 2 false",
+            "found Some(1) false"
+        ]
+    );
+    c.complete = true;
+    from_worker(&mut c, FromWorker::Spoken);
+    assert!(c.found.is_some(), "the user may still be looking");
+    // Results have pictures too, but those are not what was asked for.
+    assert!(c.saved()[1].pictures.is_empty());
+    stage.take();
+
+    c.handle(Input::Ear(Event::Listening(Trigger::FollowUp)));
+    let notes = stage.take();
+    assert!(notes.contains(&"island 0 true".to_owned()), "{notes:?}");
+    c.handle(Input::Picture(1, "a".into(), picture));
+    assert!(stage.take().is_empty(), "too late");
+}
+
+#[test]
+fn pictures_stay_in_the_chat_and_typing_leaves_the_screen_alone() {
+    let (mut c, stage, _rx) = setup();
+    c.handle(typed("hi"));
+    c.end_turn();
+    (c.typed, c.aloud, c.state) = (true, false, State::Thinking);
+    c.request = "show me a bike".into();
+    let mut found = results(&["a"]);
+    found.pictures = true;
+    found.add("a", &Arc::new(vec![1]));
+    stage.take();
+    c.handle(Input::Found(c.turn, found));
+    assert_eq!(
+        stage.take(),
+        ["request show me a bike", "found Some(1) true"]
+    );
+    c.handle(Input::Delta(c.turn, "Here it is.".into()));
+    c.complete = true;
+    c.finish_if_done();
+    let saved = c.saved();
+    assert_eq!(
+        saved.last().unwrap().pictures,
+        ["data:image/jpeg;base64,AQ=="]
+    );
+}
+
 #[test]
 fn a_mode_a_skill_or_a_picture_goes_to_the_model() {
     for written in [
@@ -980,16 +1070,19 @@ fn the_beginning_of_the_instructions_stays_the_same() {
     let text = |now: &str, mode: Mode| {
         instructions(&Briefing {
             now,
-            home: "",
+            who: &choices(),
             typed: true,
             may_ignore: false,
             apps: false,
             sees: true,
             seeing: false,
+            calendar: false,
+            selected: None,
             mode,
             skill: None,
             skills: &[],
             places: &["Uni".into()],
+            chosen_place: false,
             memories: &[],
             rang: &[],
         })
@@ -1000,4 +1093,228 @@ fn the_beginning_of_the_instructions_stays_the_same() {
     assert!(a[..same].ends_with("It is "), "{}", &a[..same]);
     assert!(a[..same].contains("Uni"));
     assert!(b.contains("thorough research") && !a.contains("thorough research"));
+}
+
+#[test]
+fn a_chat_keeps_the_folder_it_is_about() {
+    let (mut c, _stage, _rx) = setup();
+    let own = eden_hands::files::own_folders();
+    let uni = c.config.shelf.add_folder(&own[0]).unwrap();
+    let other = c.config.shelf.add_folder(&own[1]).unwrap();
+    // Chosen before the first message, together with a chat folder.
+    let sorted = c.store.add_folder("Studies").unwrap();
+    c.handle(Input::NewIn(sorted));
+    c.handle(Input::Place(Some(uni.clone())));
+    c.handle(typed("what is in here?"));
+    let chat = c.chat.unwrap();
+    assert_eq!(c.store.chats().unwrap()[0].folder, Some(sorted));
+
+    c.handle(Input::Open(None));
+    assert_eq!(c.place_name(), None);
+    c.handle(typed("hi"));
+    assert_eq!(c.store.chats().unwrap()[0].folder, None);
+    c.handle(Input::Open(Some(chat)));
+    assert_eq!(c.place_name(), Some(uni.clone()));
+    c.handle(Input::Place(Some(other.clone())));
+    assert_eq!(c.place_name(), Some(other.clone()));
+    // Off the list means that Eden may not work there.
+    c.config.shelf.remove_folder(&other).unwrap();
+    assert_eq!(c.place_name(), None);
+    c.handle(Input::Place(Some("nothing".into())));
+    assert!(c.place.is_none() && c.store.place(chat).unwrap().is_none());
+}
+
+#[test]
+fn the_model_knows_the_user_and_the_chosen_folder() {
+    let text = |who: &Choices, chosen_place: bool| {
+        instructions(&Briefing {
+            now: "Monday",
+            who,
+            typed: true,
+            may_ignore: false,
+            apps: false,
+            sees: true,
+            seeing: false,
+            calendar: false,
+            selected: None,
+            mode: Mode::Auto,
+            skill: None,
+            skills: &[],
+            places: &["Uni".into()],
+            chosen_place,
+            memories: &[],
+            rang: &[],
+        })
+    };
+    let nobody = text(&choices(), false);
+    for part in ["name is", "lives in", "about themselves", "likes", "chosen"] {
+        assert!(!nobody.contains(part), "{part}");
+    }
+    let who = Choices {
+        name: "Ada".into(),
+        about_me: "I am a nurse.".into(),
+        answers: Answers::Short,
+        ..choices()
+    };
+    let ada = text(&who, true);
+    for part in [
+        "name is Ada.",
+        "I am a nurse.",
+        "very short",
+        "folder \"Uni\"",
+    ] {
+        assert!(ada.contains(part), "{part}");
+    }
+}
+
+#[test]
+fn selected_text_comes_with_the_next_request_only() {
+    let (mut c, stage, _rx) = setup();
+    let select = |c: &mut Conversation<Stage>| {
+        c.handle(Input::Selected(Some(Selected {
+            app: "Notepad".into(),
+            text: "send it now!!".into(),
+        })));
+    };
+    select(&mut c);
+    let seen = stage.take();
+    assert!(
+        seen.contains(&"selected Some(\"send it now!!\")".to_owned()),
+        "{seen:?}"
+    );
+    assert_eq!(seen.last().unwrap(), "Talk");
+    c.handle(Input::Ear(Event::Listening(Trigger::Button)));
+    c.handle(Input::Ear(Event::Heard(Trigger::Button, vec![0.0; 160])));
+    stage.take();
+    // Without a selection this would scroll.
+    from_worker(&mut c, FromWorker::Text("Scroll down".into()));
+    let seen = stage.take();
+    for expected in [
+        "selected None",
+        "draft Notepad",
+        "attention",
+        "request Scroll down\n\n“send it now!!”",
+    ] {
+        assert!(seen.contains(&expected.to_owned()), "{expected}: {seen:?}");
+    }
+    assert!(!c.aloud && c.selected.is_none());
+    // Its answers can be put back until another chat is opened.
+    c.handle(Input::Hello);
+    assert!(stage.take().contains(&"draft Notepad".to_owned()));
+    c.handle(Input::Open(None));
+    c.handle(Input::Hello);
+    assert!(!stage.take().contains(&"draft Notepad".to_owned()));
+
+    // Whoever says nothing can still type.
+    select(&mut c);
+    c.handle(Input::Ear(Event::Listening(Trigger::Button)));
+    stage.take();
+    c.handle(Input::Ear(Event::NothingHeard(Trigger::Button)));
+    assert!(stage.take().contains(&"attention".to_owned()) && c.selected.is_some());
+    c.handle(Input::Selected(None));
+    c.handle(typed("hello"));
+    assert!(stage.take().contains(&"request hello".to_owned()));
+
+    // A click on a suggestion counts even while Eden listens.
+    select(&mut c);
+    c.handle(Input::Ear(Event::Listening(Trigger::Button)));
+    stage.take();
+    c.handle(typed("Make it shorter"));
+    let seen = stage.take();
+    for expected in ["Cancel", "draft Notepad"] {
+        assert!(seen.contains(&expected.to_owned()), "{expected}: {seen:?}");
+    }
+
+    c.handle(Input::NothingSelected("Nothing there.".into()));
+    let seen = stage.take();
+    assert!(
+        seen.iter().any(|s| s.ends_with("speak Nothing there.")),
+        "{seen:?}"
+    );
+}
+
+#[test]
+fn the_day_is_told_without_a_model() {
+    let (mut c, stage, rx) = setup();
+    c.notebook
+        .add_reminder("Call mum", clock::now() + 1, crate::notebook::Repeat::Never)
+        .unwrap();
+    c.handle(typed("What's on today?"));
+    let result = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    c.handle(result);
+    let seen = stage.take();
+    assert!(
+        seen.contains(&"request What's on today?".to_owned()),
+        "{seen:?}"
+    );
+    assert!(!seen.iter().any(|s| s.starts_with("notice")), "{seen:?}");
+    // It is an answer, so that the user can ask about it.
+    let answer = &c.history.last().unwrap().text;
+    assert!(
+        answer.starts_with("Good ") && answer.contains("connect it"),
+        "{answer}"
+    );
+    assert_eq!(c.store.messages(c.chat.unwrap()).unwrap().len(), 2);
+}
+
+#[test]
+fn a_briefing_comes_once_a_day_at_its_time() {
+    let (mut c, stage, rx) = setup();
+    let minute = Local::of(clock::now()).unwrap().minute;
+    let at = |minute: i64| Choices {
+        briefing: format!("{:02}:{:02}", minute / 60, minute % 60),
+        ..choices()
+    };
+    // Chosen for a time that is over: not today any more.
+    c.handle(Input::Choices(at(minute)));
+    c.on_time();
+    assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+    // As if it had been chosen yesterday.
+    c.notebook.first_time("briefing", "yesterday");
+    c.on_time();
+    let ready = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    // It waits for the end of a conversation.
+    c.state = State::Listening;
+    c.handle(ready);
+    c.on_time();
+    assert!(c.briefing.is_some());
+    c.state = State::Waiting;
+    stage.take();
+    c.on_time();
+    let seen = stage.take();
+    assert!(
+        seen.iter().any(|s| s.starts_with("brief Good ")),
+        "{seen:?}"
+    );
+    assert!(seen.iter().any(|s| s.contains("speak Good ")), "{seen:?}");
+    c.on_time();
+    assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+}
+
+#[test]
+fn the_model_knows_about_a_selection_and_the_calendar() {
+    let about = |calendar, selected| {
+        instructions(&Briefing {
+            now: "Monday",
+            who: &choices(),
+            typed: true,
+            may_ignore: false,
+            apps: false,
+            sees: false,
+            seeing: false,
+            calendar,
+            selected,
+            mode: Mode::Auto,
+            skill: None,
+            skills: &[],
+            places: &[],
+            chosen_place: false,
+            memories: &[],
+            rang: &[],
+        })
+    };
+    let text = about(true, Some("Word"));
+    assert!(text.contains("selected text in Word") && text.contains("look_at_calendar"));
+    let text = about(false, None);
+    assert!(!text.contains("<<<") && text.contains("on the page Calendar"));
 }

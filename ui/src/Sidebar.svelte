@@ -1,84 +1,72 @@
 <script lang="ts">
-  import { eden, invoke, loadChats, openChat, type Chat, type Page } from "./eden.svelte";
+  // The bar at the side: the chats, and the pages below them. It shrinks to a
+  // narrow strip of icons, and the list of pages folds away by itself too.
+  import { tick } from "svelte";
+  import Chats from "./Chats.svelte";
+  import { eden, openChat, type Page } from "./eden.svelte";
+  import { settings } from "./SettingsTabs.svelte";
+  import Icon from "./Icon.svelte";
+  import Search from "./Search.svelte";
+  import { CALENDAR, FOLDER, NEW_FOLDER } from "./icons";
   import logo from "./identity/logo.svg";
 
   let { close }: { close: () => void } = $props();
-  let sure = $state<number | null>(null);
+  let chats = $state<Chats>();
+  /** What is being searched for. The results take the place of the chats. */
+  let words = $state("");
+  let small = $state(localStorage.getItem("bar") === "small");
+  let folded = $state(localStorage.getItem("pages") === "folded");
+  $effect(() => localStorage.setItem("bar", small ? "small" : "large"));
+  $effect(() => localStorage.setItem("pages", folded ? "folded" : "open"));
 
   const pages: { page: Page; name: string; icon: string }[] = [
+    { page: "calendar", name: "Calendar", icon: CALENDAR },
     { page: "reminders", name: "Reminders", icon: "M12 7v5l3 2M12 21a8.5 8.5 0 1 0 0-17 8.5 8.5 0 0 0 0 17" },
     { page: "memory", name: "Memory", icon: "M6 4h12v16l-6-4.5L6 20z" },
-    { page: "folders", name: "Folders", icon: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" },
+    { page: "folders", name: "Work folders", icon: FOLDER },
     { page: "skills", name: "Skills", icon: "M5 5h6v6H5zM13 5h6v6h-6zM5 13h6v6H5zM16 13v6M13 16h6" },
     { page: "activity", name: "Activity", icon: "M4 6h2M4 12h2M4 18h2M10 6h10M10 12h10M10 18h10" },
-    { page: "voice", name: "Voice", icon: "M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4" },
-    { page: "keys", name: "API keys", icon: "M12 14a4 4 0 1 1-8 0 4 4 0 0 1 8 0M11 11l8-8M15 7l3 3" },
-    { page: "about", name: "Backup and about", icon: "M12 4v10M8 10l4 4 4-4M4 16v4h16v-4" },
+    { page: "settings", name: "Settings", icon: "M4 7h9M19 7h1M4 17h1M11 17h9M16 4.5v5M8 14.5v5" },
   ];
 
-  const groups = $derived.by(() => {
-    const midnight = new Date().setHours(0, 0, 0, 0) / 1000;
-    const day = 86400;
-    const names = ["Today", "Yesterday", "Last 7 days", "Earlier"];
-    const found: Chat[][] = [[], [], [], []];
-    for (const chat of eden.chats) {
-      const age = midnight - chat.updated;
-      found[age <= 0 ? 0 : age <= day ? 1 : age <= 7 * day ? 2 : 3].push(chat);
-    }
-    return names.map((name, i) => ({ name, chats: found[i] })).filter((g) => g.chats.length);
-  });
+  const here = (page: Page) => eden.view === page || (page === "settings" && settings.some((s) => s.page === eden.view));
 
   function open(id: number | null) {
     openChat(id);
     close();
   }
-
-  async function remove(id: number) {
-    if (sure !== id) {
-      sure = id;
-      return;
-    }
-    sure = null;
-    await invoke("delete_chat", { id });
-    loadChats();
-  }
 </script>
 
 <svelte:window onkeydown={(e) => e.key === "Escape" && close()} />
 
-<aside class="chats night">
-  <img src={logo} alt="Eden" width="112" height="36" />
-  <button class="new" onclick={() => open(null)}>
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14" /></svg>
-    New chat
-  </button>
-  <nav aria-label="Chats">
-    {#each groups as group (group.name)}
-      <h2>{group.name}</h2>
-      <ul>
-        {#each group.chats as chat (chat.id)}
-          <li class={{ current: chat.id === eden.id && eden.view === "chat" }} onmouseleave={() => (sure = null)}>
-            <button class="title" title={chat.title} onclick={() => open(chat.id)}>{chat.title}</button>
-            <button class={["delete", { sure: sure === chat.id }]} aria-label={sure === chat.id ? `Really delete “${chat.title}”` : `Delete “${chat.title}”`} onclick={() => remove(chat.id)} onblur={() => (sure = null)}>
-              {#if sure === chat.id}
-                Delete?
-              {:else}
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12" /></svg>
-              {/if}
-            </button>
-          </li>
-        {/each}
-      </ul>
-    {:else}
-      <p>Your chats appear here, typed or spoken. They are saved only on this computer.</p>
-    {/each}
-  </nav>
-  {#each pages as { page, name, icon } (page)}
-    <button class={["place", { current: eden.view === page }]} onclick={() => { eden.view = page; close(); }}>
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d={icon} /></svg>
-      {name}
+<aside class={["chats", "night", { small }]}>
+  <div class="top">
+    <img src={logo} alt="Eden" width="112" height="36" />
+    <button class="icon shrink" aria-expanded={!small} aria-label={small ? "Expand the side bar" : "Shrink the side bar"} title={small ? "Expand" : "Shrink"} onclick={() => (small = !small)}>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v14H4zM9.5 5v14" /><path d={small ? "m13.5 9.5 2.5 2.5-2.5 2.5" : "m16 9.5-2.5 2.5 2.5 2.5"} /></svg>
     </button>
-  {/each}
+  </div>
+  <div class="start">
+    <button class="new" title={small ? "New chat" : undefined} onclick={() => open(null)}>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14" /></svg>
+      <span>New chat</span>
+    </button>
+    <button class="new sort" aria-label="New chat folder" title="New chat folder" onclick={async () => { words = ""; await tick(); chats?.newFolder(); }}><Icon path={NEW_FOLDER} /></button>
+  </div>
+  <div class="search"><Search bind:words {close} /></div>
+  {#if !words.trim()}<div class="list"><Chats bind:this={chats} {open} {close} /></div>{/if}
+  <button class="fold" aria-expanded={!folded} aria-controls="pages" onclick={() => (folded = !folded)}>
+    <span>Menu</span>
+    <svg class={{ folded }} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 10 5 5 5-5" /></svg>
+  </button>
+  <div id="pages" class={{ folded }}>
+    {#each pages as { page, name, icon } (page)}
+      <button class={["place", { current: here(page) }]} title={small ? name : undefined} aria-current={here(page) ? "page" : undefined} onclick={() => { eden.view = page; close(); }}>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d={icon} /></svg>
+        <span>{name}</span>
+      </button>
+    {/each}
+  </div>
 </aside>
 
 <style>
@@ -88,24 +76,41 @@
     display: flex;
     flex-direction: column;
     border-right: 1px solid light-dark(var(--eden-color-night), var(--eden-color-charcoal));
-    padding: 22px 12px 14px;
+    padding: 18px 12px 14px;
+    transition: width var(--eden-morph) var(--eden-ease);
   }
+  .top { display: flex; align-items: center; justify-content: space-between; height: 44px; margin-bottom: 16px; overflow: hidden; flex: none; }
   /* The clear space around the logo is two rays wide. */
-  img { display: block; margin: 0 0 22px 12px; }
-  .new, .place { display: flex; align-items: center; gap: 12px; min-height: 38px; padding: 0 14px; border-radius: 14px; text-align: left; transition: background var(--eden-fast); }
+  img { display: block; margin-left: 12px; }
+  .new, .place, .fold { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 38px; padding: 0 14px; border-radius: 14px; text-align: left; flex: none; transition: background var(--eden-fast); }
+  .start { display: flex; gap: 6px; flex: none; }
   .new { font-weight: var(--eden-weight-label); }
-  .new, .new:hover, .place:hover, li:hover, li.current, .place.current { background: var(--eden-surface); }
-  .place.current, li.current { font-weight: var(--eden-weight-label); }
-  svg { width: 21px; height: 21px; flex: none; }
-  .new svg, .place.current svg { color: var(--eden-accent); }
-  nav { flex: 1; overflow-y: auto; margin: 10px 0; }
-  h2 { font-size: 16px; font-weight: 400; color: var(--eden-muted); padding: 12px 14px 4px; }
-  ul { list-style: none; padding: 0; }
-  li { display: flex; align-items: center; border-radius: 14px; }
-  .title { flex: 1; min-width: 0; text-align: left; padding: 8px 0 8px 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .delete { display: grid; place-items: center; min-height: 36px; padding: 0 12px; opacity: 0; border-radius: 14px; }
-  li:hover .delete, .delete:focus-visible { opacity: 1; }
-  .delete:hover, .delete.sure { color: var(--eden-muted); font-weight: var(--eden-weight-label); }
-  nav p { padding: 8px 14px; }
+  .start .new { flex: 1; width: auto; min-width: 0; }
+  .start .sort { flex: 0 0 46px; justify-content: center; padding: 0; }
+  .new, .new:hover, .place:hover, .fold:hover, .place.current { background: var(--eden-surface); }
+  .place.current { font-weight: var(--eden-weight-label); }
+  span { overflow: hidden; white-space: nowrap; }
+  aside :global(svg) { width: 21px; height: 21px; flex: none; }
+  .new :global(svg), .place.current svg { color: var(--eden-accent); }
+  .search { display: contents; }
+  .list { flex: 1 1 0; min-height: 110px; display: flex; flex-direction: column; }
+  .fold { justify-content: space-between; color: var(--eden-muted); }
+  .fold svg { transition: transform var(--eden-morph) var(--eden-ease); }
+  .fold svg.folded { transform: rotate(180deg); }
+  #pages { flex: 0 1 auto; min-height: 0; overflow-y: auto; }
+  #pages.folded { display: none; }
   button:focus-visible { outline-offset: -3px; }
+
+  /* A narrow window shows the whole bar over the page instead, when asked. */
+  @media (max-width: 820px) { .shrink { display: none; } }
+  @media (min-width: 821px) {
+    .small { width: 70px; }
+    .small :is(img, .list, .fold, .sort, .search) { display: none; }
+    .small .top { justify-content: center; }
+    .small :is(.new, .place) { justify-content: center; padding: 0; }
+    /* The names are still there for screen readers. */
+    .small span { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
+    .small .start { margin-bottom: auto; }
+    .small #pages { display: block; }
+  }
 </style>

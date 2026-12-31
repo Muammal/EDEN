@@ -410,7 +410,7 @@ Section "Uninstall"
   ClearErrors
   ${GetOptions} $1 "/ERASE" $2
   IfErrors 0 erase
-  MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "Also delete everything Eden saved?$\r$\n$\r$\nThat is your chats, memory, reminders, settings, API keys and the speech models in $Data. This cannot be undone." /SD IDNO IDNO keep
+  MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "Also delete everything Eden saved?$\r$\n$\r$\nThat is your chats, memory, reminders, settings, skills, API keys, calendar addresses and the speech models in $Data. This cannot be undone." /SD IDNO IDNO keep
   erase:
   ; Only what is Eden's own: the folder may hold other things.
   Delete "$Data\chats.db*"
@@ -418,6 +418,8 @@ Section "Uninstall"
   Delete "$Data\settings.toml"
   Delete "$Data\eden.log"
   Delete "$Data\eden.old.log"
+  Delete "$Data\usage.json"
+  Delete "$Data\shelf.json"
   ; If one of these is a link to another drive, only the link goes.
   RMDir "$Data\models"
   RMDir /r "$Data\models"
@@ -430,6 +432,12 @@ Section "Uninstall"
   nsExec::Exec 'cmdkey /delete:Eden/gemini'
   Pop $0
   nsExec::Exec 'cmdkey /delete:Eden/tavily'
+  Pop $0
+  nsExec::Exec 'cmdkey /delete:Eden/calendar-1'
+  Pop $0
+  nsExec::Exec 'cmdkey /delete:Eden/calendar-2'
+  Pop $0
+  nsExec::Exec 'cmdkey /delete:Eden/calendar-3'
   Pop $0
   RMDir /r "$LOCALAPPDATA\${ID}" ; the window's browser data
   keep:

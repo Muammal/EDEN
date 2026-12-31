@@ -14,6 +14,9 @@ const PAGES: usize = 5;
 const FOLLOW: usize = 2;
 /// Slower pages are left out.
 const WAVE: Duration = Duration::from_secs(9);
+/// The same for a quick search, which only needs a few lines of each.
+const GLANCE: Duration = Duration::from_secs(5);
+const GLANCE_CHARS: usize = 3000;
 /// For all pages together. Free plans allow only a few thousand tokens a minute.
 const CHARS: usize = 7000;
 /// A passage is about this long.
@@ -23,6 +26,8 @@ const PASSAGE: usize = 450;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Finding {
     Searching(String),
+    /// The best results, before their pages have been read.
+    Found(Vec<Source>),
     Reading(String),
 }
 
@@ -42,7 +47,7 @@ impl Web {
                 return Err("the user stopped this".into());
             }
             on(Finding::Searching(query.clone()));
-            match self.search(query) {
+            match self.find(query) {
                 Ok(found) => lists.push(found),
                 Err(why) => problem = why,
             }
@@ -51,13 +56,14 @@ impl Web {
             return Err(problem);
         }
         let found = mix(lists);
+        on(Finding::Found(found.clone()));
         let wanted = terms(&queries.join(" "));
         let first: Vec<_> = found.iter().take(PAGES).map(|s| s.url.clone()).collect();
-        let mut pages = self.read_together(&first, on, cancelled);
+        let mut pages = self.read_together(&first, WAVE, on, cancelled);
 
         let links = pages.iter().flat_map(|(_, links)| links);
         let next = worth_following(links, &wanted, &found);
-        pages.extend(self.read_together(&next, on, cancelled));
+        pages.extend(self.read_together(&next, WAVE, on, cancelled));
 
         let read: Vec<Source> = pages.into_iter().map(|(page, _)| page).collect();
         let mut result = passages(&read, &wanted, CHARS);
@@ -66,16 +72,41 @@ impl Web {
             if result.len() >= PAGES {
                 break;
             }
-            if !result.iter().any(|r| r.url == s.url) {
+            if !s.text.is_empty() && !result.iter().any(|r| r.url == s.url) {
                 result.push(s);
             }
         }
+        if result.is_empty() {
+            return Err("none of the pages could be read".into());
+        }
         Ok(result)
+    }
+
+    /// Some services only name the pages. Then Eden looks into them itself.
+    pub(crate) fn with_excerpts(&self, query: &str, found: Vec<Source>) -> Vec<Source> {
+        let urls: Vec<_> = found.iter().take(PAGES).map(|s| s.url.clone()).collect();
+        let pages = self.read_together(&urls, GLANCE, &mut |_| {}, &|| false);
+        let pages: Vec<Source> = pages.into_iter().map(|(page, _)| page).collect();
+        let read = passages(&pages, &terms(query), GLANCE_CHARS);
+        // Pages that could be read come first, under the names they were found by.
+        let (mut known, mut rest) = (Vec::new(), Vec::new());
+        for s in found {
+            match read.iter().find(|r| r.url == s.url) {
+                Some(page) => known.push(Source {
+                    text: page.text.clone(),
+                    ..s
+                }),
+                None => rest.push(s),
+            }
+        }
+        known.extend(rest);
+        known
     }
 
     fn read_together(
         &self,
         urls: &[String],
+        time: Duration,
         on: &mut dyn FnMut(Finding),
         cancelled: &dyn Fn() -> bool,
     ) -> Vec<(Source, Vec<Link>)> {
@@ -86,7 +117,7 @@ impl Web {
             std::thread::spawn(move || drop(tx.send((i, web.read_all(&url)))));
         }
         drop(tx);
-        let until = Instant::now() + WAVE;
+        let until = Instant::now() + time;
         let mut pages = Vec::new();
         while pages.len() < urls.len() && !cancelled() {
             let left = until.saturating_duration_since(Instant::now());
@@ -95,7 +126,11 @@ impl Web {
             }
             use std::sync::mpsc::RecvTimeoutError::{Disconnected, Timeout};
             match rx.recv_timeout(left.min(Duration::from_millis(250))) {
-                Ok((i, Ok(page))) => pages.push((i, page)),
+                Ok((i, Ok((page, links)))) => {
+                    // Under the address it was asked for, even if it has moved.
+                    let url = urls[i].clone();
+                    pages.push((i, (Source { url, ..page }, links)));
+                }
                 Ok(_) | Err(Timeout) => {}
                 Err(Disconnected) => break,
             }
@@ -126,7 +161,8 @@ fn mix(lists: Vec<Vec<Source>>) -> Vec<Source> {
     mixed
 }
 
-fn site(url: &str) -> &str {
+/// The name of the site that an address belongs to.
+pub fn site(url: &str) -> &str {
     let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
     let host = rest.split(['/', '?']).next().unwrap_or(rest);
     host.strip_prefix("www.").unwrap_or(host)
@@ -313,7 +349,7 @@ mod tests {
         ];
         let queries = queries.map(str::to_owned);
         let started = Instant::now();
-        let found = Web::new(None)
+        let found = Web::new(Vec::new())
             .research(&queries, &mut |f| println!("{f:?}"), &|| false)
             .unwrap();
         for s in &found {

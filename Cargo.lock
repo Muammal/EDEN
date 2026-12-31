@@ -1070,6 +1070,7 @@ dependencies = [
 name = "eden-brain"
 version = "1.0.0"
 dependencies = [
+ "serde",
  "serde_json",
  "ureq 3.6.1",
 ]
@@ -1080,6 +1081,7 @@ version = "1.0.0"
 dependencies = [
  "anyhow",
  "rcgen",
+ "serde",
  "serde_json",
  "ureq 3.6.1",
  "windows 0.61.3",

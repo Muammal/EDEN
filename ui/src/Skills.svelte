@@ -101,35 +101,6 @@
   .what { flex: 1; min-width: 0; }
   .about { display: block; color: var(--eden-muted); }
   .use { min-height: 42px; padding: 0 20px; }
-  .switch { display: flex; align-items: center; gap: 10px; cursor: pointer; }
-  .switch span { width: 28px; }
-  .switch input {
-    appearance: none;
-    flex: none;
-    width: 46px;
-    min-height: 28px;
-    height: 28px;
-    padding: 0;
-    border-radius: 14px;
-    background: var(--eden-surface);
-    border: 2px solid var(--eden-muted);
-    position: relative;
-    cursor: pointer;
-    transition: background var(--eden-fast);
-  }
-  .switch input::before {
-    content: "";
-    position: absolute;
-    top: 3px;
-    left: 3px;
-    width: 18px;
-    height: 18px;
-    border-radius: 50%;
-    background: var(--eden-muted);
-    transition: transform var(--eden-fast);
-  }
-  .switch input:checked { background: var(--eden-color-gold); border-color: var(--eden-color-gold); }
-  .switch input:checked::before { background: var(--eden-color-night); transform: translateX(18px); }
   .draft { display: grid; gap: 16px; margin-top: 20px; }
   .draft label { display: grid; gap: 6px; font-weight: var(--eden-weight-label); }
   .draft input, .draft textarea { font-weight: var(--eden-weight-body); width: 100%; }

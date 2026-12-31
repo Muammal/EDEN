@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { eden, invoke, loadChats } from "./eden.svelte";
+  import { eden, invoke, loadChats, type Choices } from "./eden.svelte";
 
   type Count = { chats: number; memories: number; reminders: number; skills: number; skipped: number };
 
@@ -9,7 +9,31 @@
   let note = $state("");
   let bad = $state(false);
 
-  onMount(async () => (about = await invoke("about")));
+  type News = { version: string | null; newer: boolean };
+  let news = $state<News | null>(null);
+  let looking = $state(false);
+  let failed = $state("");
+
+  onMount(async () => {
+    about = await invoke("about");
+    news = await invoke<News | null>("news", { look: false });
+  });
+
+  async function look() {
+    [looking, failed] = [true, ""];
+    try {
+      news = await invoke<News>("news", { look: true });
+    } catch (why) {
+      failed = `Could not look: ${why}.`;
+    }
+    looking = false;
+  }
+
+  async function daily(check_updates: boolean) {
+    if (!eden.choices) return;
+    const choices = { ...$state.snapshot(eden.choices), check_updates };
+    eden.choices = await invoke<Choices>("choose", { choices });
+  }
 
   const many = (n: number, one: string, more: string) => `${n} ${n === 1 ? one : more}`;
   const list = (c: Count) => `${many(c.chats, "chat", "chats")}, ${many(c.memories, "memory", "memories")}, ${many(c.reminders, "reminder", "reminders")} and ${many(c.skills, "skill", "skills")}`;
@@ -44,7 +68,18 @@
   </div>
   <p>Restoring adds what is missing. It never replaces or deletes anything.</p>
   {#if note}<p class={bad ? "error" : "told"} role="status">{note}</p>{/if}
-  <h2>About</h2>
+  <h2 class="next">New versions</h2>
+  <p>Once a day, Eden can look on GitHub whether there is a newer version, and tell you. It never installs one by itself.</p>
+  <div class="row">
+    {#if eden.choices}
+      <label class="switch"><input type="checkbox" role="switch" checked={eden.choices.check_updates} onchange={(e) => daily(e.currentTarget.checked)} aria-label="Look for new versions every day" /><span>{eden.choices.check_updates ? "On" : "Off"}</span></label>
+    {/if}
+    <button class="plain" disabled={looking} onclick={look}>{looking ? "Looking…" : "Look now"}</button>
+    {#if news?.newer}<button class="gold" onclick={() => invoke("open_update")}>Get Eden {news.version}</button>{/if}
+  </div>
+  {#if failed}<p class="error" role="alert">{failed}</p>
+  {:else if news}<p class="told" role="status">{news.newer ? `Eden ${news.version} is there. You have ${about?.version}. Install it over this one: your chats and settings stay.` : news.version ? "You have the newest version." : "No version has been published on GitHub yet, so there is nothing newer."}</p>{/if}
+  <h2 class="next">About</h2>
   <p>Eden {about?.version}. Its settings, chats and speech models are in {about?.folder}.</p>
   <div class="row">
     <button class="link" onclick={() => invoke("open_data_folder")}>Open that folder</button>
@@ -55,4 +90,5 @@
 <style>
   .row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 20px; margin: 18px 0 14px; }
   .told, .error { margin-top: 18px; }
+  .next { margin-top: 32px; }
 </style>

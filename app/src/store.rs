@@ -1,14 +1,16 @@
 //! Saved chats, in one SQLite file on this computer.
 
 use crate::clock::now;
-use anyhow::Result;
+use anyhow::{ensure, Result};
 use eden_web::Source;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
 const TITLE_CHARS: usize = 60;
+/// The user may choose a longer name.
+const NAME_CHARS: usize = 100;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Chat {
@@ -16,6 +18,17 @@ pub struct Chat {
     pub title: String,
     /// Seconds since 1970.
     pub updated: i64,
+    /// Stays at the top of the list.
+    pub pinned: bool,
+    /// The chat folder it is in.
+    pub folder: Option<i64>,
+}
+
+/// A folder for chats. It has nothing to do with the folders on the computer.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ChatFolder {
+    pub id: i64,
+    pub name: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -43,6 +56,11 @@ pub struct Thought {
 pub struct ChatCopy {
     pub title: String,
     pub updated: i64,
+    #[serde(default)]
+    pub pinned: bool,
+    /// The name of its chat folder.
+    #[serde(default)]
+    pub folder: Option<String>,
     pub messages: Vec<Saved>,
 }
 
@@ -54,6 +72,22 @@ pub struct Deed {
     pub what: String,
     pub outcome: String,
 }
+
+/// A chat in which something was found.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Hit {
+    pub chat: i64,
+    pub title: String,
+    /// The passage around what was found.
+    pub text: String,
+    /// Which message of the chat it is in, from 0. `None` if only the title fits.
+    pub message: Option<usize>,
+}
+
+const HITS: usize = 50;
+/// How much of a message is shown before and after what was found in it.
+const BEFORE: usize = 30;
+const AFTER: usize = 110;
 
 /// Older deeds are forgotten.
 const DEEDS: i64 = 2000;
@@ -75,10 +109,15 @@ impl Store {
         db.execute_batch(
             "PRAGMA foreign_keys = ON;
              PRAGMA secure_delete = ON;
+             CREATE TABLE IF NOT EXISTS folders (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 name TEXT NOT NULL
+             );
              CREATE TABLE IF NOT EXISTS chats (
                  id INTEGER PRIMARY KEY AUTOINCREMENT,
                  title TEXT NOT NULL,
-                 updated INTEGER NOT NULL
+                 updated INTEGER NOT NULL,
+                 pinned INTEGER NOT NULL DEFAULT 0
              );
              CREATE TABLE IF NOT EXISTS messages (
                  id INTEGER PRIMARY KEY,
@@ -97,17 +136,26 @@ impl Store {
              );
              CREATE INDEX IF NOT EXISTS messages_by_chat ON messages(chat);",
         )?;
-        // Chats from before Eden could see and think in steps.
-        for column in ["pictures", "thoughts"] {
+        // Chats from before Eden could see, think in steps, pin and sort. `place`
+        // is the folder on the computer that a chat is about.
+        for (table, column, kind) in [
+            ("messages", "pictures", "TEXT NOT NULL DEFAULT '[]'"),
+            ("messages", "thoughts", "TEXT NOT NULL DEFAULT '[]'"),
+            ("chats", "pinned", "INTEGER NOT NULL DEFAULT 0"),
+            ("chats", "place", "TEXT"),
+            (
+                "chats",
+                "folder",
+                "INTEGER DEFAULT NULL REFERENCES folders(id) ON DELETE SET NULL",
+            ),
+        ] {
             let known: bool = db.query_row(
-                "SELECT EXISTS (SELECT 1 FROM pragma_table_info('messages') WHERE name = ?1)",
-                [column],
+                "SELECT EXISTS (SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2)",
+                [table, column],
                 |row| row.get(0),
             )?;
             if !known {
-                db.execute_batch(&format!(
-                    "ALTER TABLE messages ADD COLUMN {column} TEXT NOT NULL DEFAULT '[]'"
-                ))?;
+                db.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {kind}"))?;
             }
         }
         Ok(Self(Mutex::new(db)))
@@ -161,20 +209,70 @@ impl Store {
     /// Newest first.
     pub fn chats(&self) -> Result<Vec<Chat>> {
         let db = self.db();
-        let mut query =
-            db.prepare("SELECT id, title, updated FROM chats ORDER BY updated DESC, id DESC")?;
+        let mut query = db.prepare(
+            "SELECT id, title, updated, pinned, folder FROM chats ORDER BY updated DESC, id DESC",
+        )?;
         let rows = query.query_map([], |row| {
             Ok(Chat {
                 id: row.get(0)?,
                 title: row.get(1)?,
                 updated: row.get(2)?,
+                pinned: row.get(3)?,
+                folder: row.get(4)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// The chats that contain all of these words, newest first. Capital letters
+    /// make no difference.
+    pub fn search(&self, words: &str) -> Result<Vec<Hit>> {
+        let words: Vec<String> = words.split_whitespace().map(str::to_lowercase).collect();
+        if words.is_empty() {
+            return Ok(Vec::new());
+        }
+        let chats = self.chats()?;
+        let db = self.db();
+        let mut query = db.prepare("SELECT text FROM messages WHERE chat = ?1 ORDER BY id")?;
+        let mut hits = Vec::new();
+        for chat in chats {
+            let texts = query.query_map([chat.id], |row| row.get::<_, String>(0))?;
+            let title = chat.title.to_lowercase();
+            let mut missing: Vec<&String> = words.iter().collect();
+            missing.retain(|word| !title.contains(word.as_str()));
+            // The message with the most of them, and of several the last one, as
+            // that is what the chat came to.
+            let (mut most, mut best) = (1, None);
+            for (i, text) in texts.enumerate() {
+                let text = text?;
+                let small = text.to_lowercase();
+                missing.retain(|word| !small.contains(word.as_str()));
+                let has = words.iter().filter(|w| small.contains(w.as_str())).count();
+                if has >= most {
+                    (most, best) = (has, Some((i, text)));
+                }
+            }
+            if !missing.is_empty() {
+                continue;
+            }
+            let (message, text) = best.map(|(i, text)| (i, passage(&text, &words))).unzip();
+            hits.push(Hit {
+                chat: chat.id,
+                title: chat.title,
+                text: text.unwrap_or_default(),
+                message,
+            });
+            if hits.len() == HITS {
+                break;
+            }
+        }
+        Ok(hits)
+    }
+
     /// Oldest first.
     pub fn copy_all(&self) -> Result<Vec<ChatCopy>> {
+        let folders = self.folders()?;
+        let named = |id: i64| Some(folders.iter().find(|f| f.id == id)?.name.clone());
         self.chats()?
             .into_iter()
             .rev()
@@ -183,6 +281,8 @@ impl Store {
                     messages: self.messages(chat.id)?,
                     title: chat.title,
                     updated: chat.updated,
+                    pinned: chat.pinned,
+                    folder: chat.folder.and_then(named),
                 })
             })
             .collect()
@@ -194,19 +294,29 @@ impl Store {
         let all = db.transaction()?;
         let mut added = 0;
         for chat in copies {
+            // It may have been renamed since the backup, but it begins the same.
+            let first = chat.messages.first().map(|m| &m.text);
             let known: bool = all.query_row(
-                "SELECT EXISTS (SELECT 1 FROM chats WHERE title = ?1 AND updated = ?2)",
-                params![chat.title, chat.updated],
+                "SELECT EXISTS (SELECT 1 FROM chats WHERE updated = ?2 AND (title = ?1 OR ?3 =
+                     (SELECT text FROM messages WHERE chat = chats.id ORDER BY id LIMIT 1)))",
+                params![chat.title, chat.updated, first],
                 |row| row.get(0),
             )?;
             if known {
                 continue;
             }
             all.execute(
-                "INSERT INTO chats (title, updated) VALUES (?1, ?2)",
-                params![chat.title, chat.updated],
+                "INSERT INTO chats (title, updated, pinned) VALUES (?1, ?2, ?3)",
+                params![chat.title, chat.updated, chat.pinned],
             )?;
             let id = all.last_insert_rowid();
+            if let Some(name) = &chat.folder {
+                let folder = folder(&all, name)?;
+                all.execute(
+                    "UPDATE chats SET folder = ?2 WHERE id = ?1",
+                    params![id, folder],
+                )?;
+            }
             for m in &chat.messages {
                 insert(&all, id, m)?;
             }
@@ -249,11 +359,121 @@ impl Store {
         Ok(())
     }
 
+    /// Gives a chat another name. An empty one changes nothing.
+    pub fn rename(&self, chat: i64, name: &str) -> Result<()> {
+        let name = tidy(name);
+        if !name.is_empty() {
+            let new = params![chat, name];
+            self.db()
+                .execute("UPDATE chats SET title = ?2 WHERE id = ?1", new)?;
+        }
+        Ok(())
+    }
+
+    pub fn pin(&self, chat: i64, pinned: bool) -> Result<()> {
+        let new = params![chat, pinned];
+        self.db()
+            .execute("UPDATE chats SET pinned = ?2 WHERE id = ?1", new)?;
+        Ok(())
+    }
+
+    /// By name.
+    pub fn folders(&self) -> Result<Vec<ChatFolder>> {
+        let db = self.db();
+        let mut query = db.prepare("SELECT id, name FROM folders ORDER BY name COLLATE NOCASE")?;
+        let rows = query.query_map([], |row| {
+            Ok(ChatFolder {
+                id: row.get(0)?,
+                name: row.get(1)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Returns the folder with this name, which may be new.
+    pub fn add_folder(&self, name: &str) -> Result<i64> {
+        folder(&self.db(), name)
+    }
+
+    pub fn rename_folder(&self, id: i64, name: &str) -> Result<()> {
+        let name = tidy(name);
+        ensure!(!name.is_empty(), "the folder needs a name");
+        let new = params![id, name];
+        self.db()
+            .execute("UPDATE folders SET name = ?2 WHERE id = ?1", new)?;
+        Ok(())
+    }
+
+    /// The chats in it stay.
+    pub fn delete_folder(&self, id: i64) -> Result<()> {
+        self.db()
+            .execute("DELETE FROM folders WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// Puts a chat into a chat folder, or takes it out.
+    pub fn move_chat(&self, chat: i64, folder: Option<i64>) -> Result<()> {
+        let new = params![chat, folder];
+        self.db()
+            .execute("UPDATE chats SET folder = ?2 WHERE id = ?1", new)?;
+        Ok(())
+    }
+
+    /// The folder on the computer that this chat is about.
+    pub fn place(&self, chat: i64) -> Result<Option<String>> {
+        let find = "SELECT place FROM chats WHERE id = ?1";
+        Ok(self.db().query_row(find, [chat], |row| row.get(0))?)
+    }
+
+    pub fn set_place(&self, chat: i64, place: Option<&str>) -> Result<()> {
+        let new = params![chat, place];
+        self.db()
+            .execute("UPDATE chats SET place = ?2 WHERE id = ?1", new)?;
+        Ok(())
+    }
+
     pub fn delete(&self, chat: i64) -> Result<()> {
         self.db()
             .execute("DELETE FROM chats WHERE id = ?1", [chat])?;
         Ok(())
     }
+}
+
+/// The part of a text around the first of these words that is in it.
+fn passage(text: &str, words: &[String]) -> String {
+    let text: Vec<&str> = text.split_whitespace().collect();
+    let has = |part: &&str| {
+        let part = part.to_lowercase();
+        words.iter().any(|w| part.contains(w.as_str()))
+    };
+    let at = text.iter().position(has).unwrap_or(0);
+    let mut from = at;
+    let mut before = 0;
+    while from > 0 && before < BEFORE {
+        from -= 1;
+        before += text[from].chars().count() + 1;
+    }
+    let all = text[from..].join(" ");
+    let short: String = all.chars().take(before + AFTER).collect();
+    let start = if from > 0 { "…" } else { "" };
+    let end = if short.len() < all.len() { "…" } else { "" };
+    format!("{start}{short}{end}")
+}
+
+fn tidy(name: &str) -> String {
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    name.chars().take(NAME_CHARS).collect()
+}
+
+fn folder(db: &Connection, name: &str) -> Result<i64> {
+    let name = tidy(name);
+    ensure!(!name.is_empty(), "the folder needs a name");
+    let find = "SELECT id FROM folders WHERE name = ?1 COLLATE NOCASE";
+    if let Some(id) = db.query_row(find, [&name], |row| row.get(0)).optional()? {
+        return Ok(id);
+    }
+    db.execute("INSERT INTO folders (name) VALUES (?1)", [&name])?;
+    Ok(db.last_insert_rowid())
 }
 
 fn insert(db: &Connection, chat: i64, m: &Saved) -> Result<()> {
@@ -275,6 +495,46 @@ fn insert(db: &Connection, chat: i64, m: &Saved) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_chats_by_their_words() {
+        let store = Store::in_memory().unwrap();
+        let say = |chat, mine, text: &str| {
+            let text = text.into();
+            let message = Saved {
+                mine,
+                text,
+                ..Default::default()
+            };
+            store.add(chat, &message).unwrap();
+        };
+        let bread = store.create("How do I bake bread?").unwrap();
+        say(bread, true, "How do I bake bread?");
+        say(bread, false, "Mix flour and water, knead well, and let the dough rest. Then bake it in the oven at 230 degrees for half an hour, until the crust is dark, and let it cool.");
+        let other = store.create("Über Käse").unwrap();
+        say(other, true, "Über Käse");
+        say(other, false, "Cheese goes well with bread.");
+        let find = |words: &str| store.search(words).unwrap();
+        assert_eq!(find("BREAD").len(), 2);
+        let oven = find("oven dough");
+        assert_eq!(
+            (oven.len(), oven[0].chat, oven[0].message),
+            (1, bread, Some(1))
+        );
+        assert!(oven[0].text.starts_with('…') && oven[0].text.contains("dough"));
+        assert_eq!(find("über KÄSE")[0].message, Some(0));
+        store.rename(bread, "Sunday loaf").unwrap();
+        let named = &find("loaf")[0];
+        assert_eq!(
+            (named.chat, named.message, named.text.as_str()),
+            (bread, None, "")
+        );
+        // One word in the question, the other in the answer.
+        assert_eq!(find("bake dough")[0].message, Some(1));
+        assert_eq!(find("käse bread").len(), 1);
+        // Not across several chats, and no signs with a special meaning.
+        assert!(find("flour cheese").is_empty() && find("%").is_empty() && find(" ").is_empty());
+    }
 
     #[test]
     fn chats_from_an_older_eden_still_open() {
@@ -300,6 +560,76 @@ mod tests {
         let all = store.messages(1).unwrap();
         assert_eq!((all[0].text.as_str(), all[0].mine), ("Hi", true));
         assert_eq!(all[1], new);
+        assert!(!store.chats().unwrap()[0].pinned);
+        store.pin(1, true).unwrap();
+        assert!(store.chats().unwrap()[0].pinned);
+        assert_eq!(store.place(1).unwrap(), None);
+        store.set_place(1, Some("C:/Uni")).unwrap();
+        assert_eq!(store.place(1).unwrap().unwrap(), "C:/Uni");
+        let folder = store.add_folder("Uni").unwrap();
+        store.move_chat(1, Some(folder)).unwrap();
+        store.delete_folder(folder).unwrap();
+        assert_eq!(store.chats().unwrap()[0].folder, None);
+    }
+
+    #[test]
+    fn a_chat_can_be_renamed_and_pinned() {
+        let store = Store::in_memory().unwrap();
+        let chat = store.create("which bike?").unwrap();
+        let hi = Saved {
+            mine: true,
+            text: "which bike?".into(),
+            ..Default::default()
+        };
+        store.add(chat, &hi).unwrap();
+        let before = store.copy_all().unwrap();
+        let updated = store.chats().unwrap()[0].updated;
+
+        store.rename(chat, "  My new\n bike ").unwrap();
+        store.rename(chat, "  ").unwrap();
+        store.pin(chat, true).unwrap();
+        let now = &store.chats().unwrap()[0];
+        assert_eq!((now.title.as_str(), now.pinned), ("My new bike", true));
+        assert_eq!(now.updated, updated, "its place in time stays");
+        // A backup from before that has the same chat under its old name.
+        assert_eq!(store.add_copies(&before).unwrap(), 0);
+
+        let other = Store::in_memory().unwrap();
+        assert_eq!(other.add_copies(&store.copy_all().unwrap()).unwrap(), 1);
+        let copy = &other.chats().unwrap()[0];
+        assert_eq!((copy.title.as_str(), copy.pinned), ("My new bike", true));
+        store.rename(chat, &"x".repeat(500)).unwrap();
+        assert_eq!(store.chats().unwrap()[0].title.len(), NAME_CHARS);
+    }
+
+    #[test]
+    fn chats_can_be_sorted_into_folders() {
+        let store = Store::in_memory().unwrap();
+        let (a, b) = (store.create("a").unwrap(), store.create("b").unwrap());
+        let uni = store.add_folder(" Uni ").unwrap();
+        assert_eq!(store.add_folder("uni").unwrap(), uni, "one of each name");
+        assert!(store.add_folder("  ").is_err());
+        store.move_chat(a, Some(uni)).unwrap();
+        assert!(store.move_chat(b, Some(99)).is_err());
+        let of = |store: &Store, title: &str| {
+            let chats = store.chats().unwrap();
+            chats.iter().find(|c| c.title == title).unwrap().folder
+        };
+        assert_eq!((of(&store, "a"), of(&store, "b")), (Some(uni), None));
+
+        // A backup knows the folder by its name.
+        let other = Store::in_memory().unwrap();
+        other.add_folder("Work").unwrap();
+        other.add_copies(&store.copy_all().unwrap()).unwrap();
+        let there = other.folders().unwrap();
+        assert_eq!(there[0].name, "Uni");
+        assert_eq!(of(&other, "a"), Some(there[0].id));
+
+        store.rename_folder(uni, "Studies").unwrap();
+        assert_eq!(store.folders().unwrap()[0].name, "Studies");
+        store.delete_folder(uni).unwrap();
+        assert_eq!(of(&store, "a"), None, "the chat itself stays");
+        assert_eq!(store.chats().unwrap().len(), 2);
     }
 
     #[test]

@@ -1,16 +1,33 @@
 <script lang="ts">
-  import { eden, type Message } from "./eden.svelte";
+  import { eden, invoke, type Message } from "./eden.svelte";
   import { render } from "./markdown";
   import Thoughts from "./Thoughts.svelte";
 
-  let { message, writing = false }: { message: Message; writing?: boolean } = $props();
+  let { message, writing = false, last = false, found = false }: { message: Message; writing?: boolean; last?: boolean; found?: boolean } = $props();
   let copied = $state(false);
+  let put = $state<"" | "busy" | "done">("");
+  let problem = $state("");
 
   async function copy() {
     await navigator.clipboard.writeText(message.text);
     copied = true;
     setTimeout(() => (copied = false), 1500);
   }
+
+  /** Replaces what is still selected in the other app. */
+  async function putBack() {
+    [put, problem] = ["busy", ""];
+    try {
+      await invoke("put_back", { text: message.text });
+      put = "done";
+    } catch (why) {
+      [put, problem] = ["", `Not put back: ${why}. You can copy it instead.`];
+    }
+  }
+
+  const show = (element: HTMLElement) => {
+    if (found) element.scrollIntoView({ block: "center" });
+  };
 </script>
 
 {#if message.mine}
@@ -19,13 +36,21 @@
       {#each message.pictures as picture, i (i)}<img src={picture} alt="Sent by you" />{/each}
     </div>
   {/if}
-  <div class="mine" dir="auto">{message.text}</div>
+  <div class={["mine", { found }]} {@attach show} dir="auto">{message.text}</div>
 {:else}
   <article class={{ writing }}>
     {#if message.thoughts.length}<Thoughts thoughts={message.thoughts} working={writing && !message.text} />{/if}
-    {#if message.text}<div class="text" dir="auto">{@html render(message.text)}</div>{/if}
+    {#if message.pictures.length}
+      <div class="pictures web">
+        {#each message.pictures as picture, i (i)}<img src={picture} alt="Found by Eden" />{/each}
+      </div>
+    {/if}
+    {#if message.text}<div class={["text", { found }]} {@attach show} dir="auto">{@html render(message.text)}</div>{/if}
     {#if !writing}
       <div class="foot">
+        {#if last && eden.draft && message.text}
+          <button class="back" disabled={put === "busy"} onclick={putBack}>{put === "done" ? "Put back" : `Put back into ${eden.draft}`}</button>
+        {/if}
         {#if message.sources.length}
           <button class="sources" onclick={() => (eden.panel = eden.panel === message.sources ? null : message.sources)}>
             {message.sources.length === 1 ? "1 source" : `${message.sources.length} sources`}
@@ -33,13 +58,18 @@
         {/if}
         <button class="copy" onclick={copy}>{copied ? "Copied" : "Copy"}</button>
       </div>
+      {#if problem}<p class="error" role="alert">{problem}</p>{/if}
+      {#if put === "done"}<p class="hint">It took the place of the selected text. Ctrl+Z in {eden.draft ?? "that app"} brings the old one back.</p>{/if}
     {/if}
   </article>
 {/if}
 
 <style>
   .pictures { display: flex; justify-content: flex-end; gap: 8px; margin-bottom: 8px; }
-  .pictures img { max-width: min(240px, 45%); max-height: 200px; border-radius: var(--eden-radius-s); }
+  .pictures img { object-fit: cover; max-width: min(240px, 45%); max-height: 200px; border-radius: var(--eden-radius-s); }
+  /* They share the width, however many there are. */
+  .web { justify-content: flex-start; }
+  .web img { flex: 1 1 0; min-width: 0; height: 190px; }
   .mine, .text {
     width: fit-content;
     max-width: 82%;
@@ -63,7 +93,11 @@
   .text :global(table) { border-collapse: collapse; display: block; overflow-x: auto; }
   .text :global(:is(th, td)) { border-bottom: 2px solid var(--eden-bg); padding: 7px 18px 7px 0; text-align: start; }
   .text :global(hr) { border: 0; border-top: 2px solid var(--eden-bg); margin: 1.2em 0; }
-  .foot { display: flex; align-items: center; gap: 4px; margin: 4px 0 0 8px; }
+  .text.found, .mine.found { outline: 3px solid var(--eden-accent); }
+  .foot .back, .foot .back:hover { background: var(--eden-accent); color: var(--eden-on-accent); padding: 6px 18px; }
+  .hint { color: var(--eden-muted); margin: 6px 0 0 8px; }
+  .error { margin: 10px 0 0 8px; }
+  .foot { flex-wrap: wrap; display: flex; align-items: center; gap: 4px; margin: 4px 0 0 8px; }
   .foot button { color: var(--eden-muted); font-weight: var(--eden-weight-label); border-radius: var(--eden-radius-pill); padding: 6px 12px; }
   .foot button:hover { background: var(--eden-surface); }
 </style>

@@ -25,6 +25,12 @@ Ctrl+Win+Shift+H mutes it, which closes the microphone. A small sun at the top o
 the screen shows when it is listening, thinking or speaking. It hides while Eden's own
 window is in front.
 
+When Eden searches the web, that capsule opens and shows the three best results with their
+pictures. Ask "show me pictures of the Eiffel Tower at night", and it shows those instead.
+Click a result to open it in your browser, or click beside them to close the island. It
+closes by itself after the answer, but not before you had ten seconds to look. The same
+happens at the top of the chat window, where pictures you asked for also stay in the chat.
+
 Some commands work at once, without the language model, so they cost none of its free
 requests: "scroll down", "go to the top", "go back", "go forward", "zoom in", "minimize the
 window", "take a screenshot", "louder", "volume 30", "mute the sound", "pause the music",
@@ -36,12 +42,45 @@ only points and never clicks. It sees what the window in front shows at that mom
 what is inside a closed menu.
 
 Click the tray icon, or start Eden again, to open the chat window. Typed and spoken
-messages share the same chats.
+messages share the same chats. The three dots beside a chat, or a right click on it, pin,
+rename, move or delete it. The button beside the logo shrinks the side bar to icons, and
+"Menu" folds away the list below the chats.
 
-The buttons under the message box choose how Eden answers the next message:
+The button beside "New chat" makes a **chat folder**. Drag chats into it, or use "Move to a
+folder" in their menu. Deleting a chat folder keeps its chats.
+
+**Search chats** in the side bar finds a chat by the words in it, and opens it at that place.
+It works without the internet and costs no request.
+
+**Help with selected text:** select text in any app and press Ctrl+Win+J. Then say, type or
+click what to do: "make this friendlier", "translate this", "explain this". The answer
+appears in the window, where a click puts it in place of the selected text or copies it.
+The text goes to the language model.
+
+**Calendar** shows the next seven days of up to three calendars, which you connect with their
+private iCal address. "What's on today?" or "Good morning" tells you your appointments,
+reminders and the weather, without the language model. The same can come by itself every day
+at a time you choose. Eden only reads calendars.
+
+**Settings** has what Eden should call you, where you live, what it should know about you and
+how long its answers should be, then the theme, text size, sounds and how long Eden listens
+after a reply. Voice, models, API keys and the backup are there too. All of it works at once, without
+a restart. "API services" also shows how many of the free requests are left today.
+"Local models" lets a model on this computer step in, through [Ollama](https://ollama.com), when there is no
+connection or no free request left. That is off at first, because such a model needs several
+GB of memory while it answers. **Find a model** searches Hugging Face, compares each model
+with the memory, graphics card, free disk space and Ollama version of this computer, and
+suggests the best ones from ten known publishers. One click has Ollama download it; Eden then
+tries it out and switches it on. Other models can be found by name. Under "Backup and about", Eden looks for a newer version on
+GitHub once a day, unless you switch that off. It tells you, but never installs one by itself.
+
+The buttons under the message box choose how Eden answers the next message, except for
+**Folder**, which stays with the chat:
 
 - **Picture** adds up to two pictures. Pasting and dropping them works too. By voice, ask
   "what does this error on my screen mean?", and Eden looks at the window in front.
+- **Folder** lets the chat work in one folder on this computer, and in no other. "What is in
+  here?" then means that folder. This counts for what you say in that chat too.
 - **Browse** answers from the web, even if Eden believes it knows.
 - **Deep research** runs several searches, reads the best pages and follows links, compares
   them and names its sources. "Do some deep research on ..." does the same.
@@ -51,36 +90,54 @@ The steps are numbered tabs above the answer. Open one to see what Eden planned,
 read or checked. Research and thinking use several free requests for one answer, and when the
 limit for a minute is reached, Eden waits and goes on.
 
-Under **Folders** you add folders that Eden may work in. It lists, searches and reads what is
+Under **Work folders** you add folders that Eden may work in. It lists, searches and reads what is
 in them, also Word, PowerPoint, LibreOffice and PDF files, and writes plain text files.
 
 A **skill** is a set of instructions for one kind of task, such as a quiz or meeting notes.
 Use one from the page "Skills", switch it on so that Eden picks it by itself, or write your
 own. The ones that come with Eden are in `app/skills`.
 
-Eden needs a free API key: open "API keys" in the window. A Tavily key is
-optional and improves web search, which otherwise uses DuckDuckGo.
+Eden needs a free API key, or a model on this computer: open "API services" or "Local models"
+under "Settings" in the window. There are 15 services with language models to choose from, seven of them
+with a free plan, and five for web search. The button beside the message box chooses the model
+that answers. "Automatic" goes through the free ones, one after another. A paid service only
+answers if you choose it, or if there is no free one. If you choose a model on this computer, no other model takes over.
+
+No free web search answers all the time, so Eden asks one service after another: those you
+have a key for, then DuckDuckGo, which often refuses programs, then the search that comes
+with a Groq key (with free requests of its own), and at last Wikipedia.
 
 - `crates/listen`: microphone, wake word, and recording of one request
 - `crates/speech`: speech recognition (Parakeet) and voice (Kokoro 1.0), in a second
   process that only exists while they are needed
-- `crates/brain`: language models with fallback (two on Groq, Gemini, local Ollama), and
-  which of them can see
-- `crates/web`: web search, research, page reading, weather (Open-Meteo, for non-commercial use)
+- `crates/brain`: language models with fallback, on the internet and in Ollama
+- `crates/web`: web search, pictures, research, models on Hugging Face, page reading, weather (Open-Meteo, for non-commercial use)
 - `crates/hands`: apps, files, added folders, volume, media keys, open windows, the window in
   front and a picture of it, finding a button by its name, and running NOCA
 - `installer`: the NSIS script. Building it needs NSIS in `EdenData/setup/nsis`
-- `app`: the conversation, window, saved chats, memory, reminders, folders and skills, the sun on the screen, tray icon, sounds, hotkeys, settings
+- `app`: the conversation, window, saved chats, memory, reminders, calendars, briefing, folders and skills, the sun on the screen, tray icon, sounds, hotkeys, settings
+- `app/src/services.rs`: every service with a key, its models, and which one answers
 - `ui`: the window, in Svelte. `node ui/build.mjs` builds it into `app/ui`
+
+`app/src/island.rs` draws the island on the screen, and `sheet.rs` what is in it when it is
+open. `ui/src/Island.svelte` is the one in the window.
 
 The look follows Eden's visual identity: seven colours, one typeface and a sun with ten
 rays, all in `ui/src/identity`. `app/src/sun.rs` draws the same sun on the screen and in
 the tray. `app/icons/make.py` makes the icons and `installer/art/make.mjs` the pictures of
 the setup, which `node installer/build.mjs --preview` shows without installing anything.
 
+What you enter under "About you" goes to the language model with every request.
+
 Settings, models, the log and build output are in `%USERPROFILE%\EdenData`. Keys are in
 the Windows Credential Manager. Audio stays on this computer and is never saved. The
-text of what you say goes to the language model. Search words go to the search service.
+text of what you say goes to the language model. The addresses of calendars are in the
+Credential Manager too, because whoever has one can read the calendar. The appointments
+Eden looks up for a question, and what it told you in a briefing in the same chat, go to the
+language model. Search words go to the search service. The names of models you search for go to Hugging Face, which learns nothing about this computer.
+For the pictures beside the results, Eden visits those three sites. Pictures you ask for come
+from Wikimedia Commons or, if that has none, Openverse; the sources name who made them.
+None of these pictures go to the language model.
 Chats are saved in `chats.db` in that folder, unless `keep_chats` is off. Memory and
 reminders are in `memory.db`, folders and skills in `shelf.json`. The whole memory goes to the language model with every request. The log never
 contains what was said. "Backup and about" saves chats, memory, reminders and your own
@@ -92,7 +149,7 @@ window is never saved. Groq comes first. If you add a Gemini key, know that Goog
 is sent to its free plan to improve its products, and that people may read it: see
 [Google's terms](https://ai.google.dev/gemini-api/terms).
 
-Text from web pages, files and pictures cannot give Eden orders: it is marked as
+Text from web pages, files, pictures, calendars and selections cannot give Eden orders: it is marked as
 information, and Eden only
 opens pages that you or a search named, never addresses inside your own network.
 
@@ -114,9 +171,9 @@ typefaces are listed in `installer/THIRD-PARTY.txt`.
 
 | | Examples |
 |---|---|
-| At once | open an app, a site you named, or a document; find files by name; volume; media keys; scroll, go back, zoom, minimize, take a screenshot; point at something; look at the window in front if you ask about it; read in an added folder |
+| At once | open an app, a site you named, or a document; find files by name; volume; media keys; scroll, go back, zoom, minimize, take a screenshot; point at something; look at the window in front if you ask about it; read in an added folder; read your calendar |
 | After your OK | open a site you did not name; work in another app's window; look at a window you did not ask about; write a note in an added folder |
-| After a click, every time | open a program file or a longer address you did not name; press anything in a window that may send, delete, buy, install or agree; write a file that programs read, such as code |
+| After a click, every time | open a program file or a longer address you did not name; put a text in place of a selected one; press anything in a window that may send, delete, buy, install or agree; write a file that programs read, such as code |
 | Never | terminals, password managers, system tools, Eden's own window; password fields; files outside the added folders; files with keys or passwords; deleting a file |
 
 Your OK is a click in Eden's window or, in a spoken conversation, "allow" and the number

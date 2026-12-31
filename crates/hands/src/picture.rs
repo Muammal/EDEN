@@ -1,4 +1,5 @@
-//! What a window looks like, as a JPEG that is small enough to send.
+//! What a window looks like, as a JPEG that is small enough to send, and what
+//! to do with pictures from elsewhere.
 
 use crate::windows_open::Window;
 use crate::Com;
@@ -12,8 +13,9 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_ContainerFormatJpeg, GUID_WICPixelFormat24bppBGR,
-    GUID_WICPixelFormat32bppBGR, IWICImagingFactory, WICBitmapDitherTypeNone,
-    WICBitmapEncoderNoCache, WICBitmapInterpolationModeFant, WICBitmapPaletteTypeCustom,
+    GUID_WICPixelFormat32bppBGR, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory,
+    WICBitmapDitherTypeNone, WICBitmapEncoderNoCache, WICBitmapInterpolationModeFant,
+    WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnDemand, WICRect,
 };
 use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
 use windows::Win32::System::Com::{
@@ -25,6 +27,10 @@ use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
 /// Longest side in pixels. Letters are still readable, and models shrink
 /// anything larger.
 const LARGEST: u32 = 1600;
+/// Pictures from the web with a side below this are only decoration, and larger
+/// ones than this would take too much memory.
+const SMALLEST: u32 = 64;
+const HUGE: u32 = 9000;
 /// Also draws what the graphics card shows, as browsers need.
 const WHOLE_CONTENT: PRINT_WINDOW_FLAGS = PRINT_WINDOW_FLAGS(2);
 
@@ -42,6 +48,95 @@ pub fn of_window(window: &Window) -> Result<Vec<u8>> {
         "the window does not let me see it"
     );
     jpeg(&pixels, width, height)
+}
+
+/// A picture from the web, made small, or an error if it is not one. Nothing of
+/// the file itself is kept.
+pub fn shrink(file: &[u8], longest: u32) -> Result<Vec<u8>> {
+    let mut large = false;
+    let (pixels, width, height) = open(file, |width, height| {
+        large = width.min(height) >= SMALLEST;
+        let side = width.max(height);
+        let fit = |s: u32| (s * longest.min(side) / side).max(1);
+        ((fit(width), fit(height)), None)
+    })?;
+    ensure!(large, "the picture is very small");
+    jpeg(&pixels, width, height)
+}
+
+/// The middle of a picture, so that it fills `wide` times `high` pixels of blue,
+/// green, red and one unused byte each.
+pub fn fill(file: &[u8], wide: u32, high: u32) -> Result<Vec<u8>> {
+    let (pixels, ..) = open(file, |width, height| {
+        let scale = (wide as f32 / width as f32).max(high as f32 / height as f32);
+        let size = |s: u32, least: u32| ((s as f32 * scale).round() as u32).max(least);
+        let (w, h) = (size(width, wide), size(height, high));
+        let middle = WICRect {
+            X: (w - wide) as i32 / 2,
+            Y: (h - high) as i32 / 2,
+            Width: wide as i32,
+            Height: high as i32,
+        };
+        ((w, h), Some(middle))
+    })?;
+    Ok(pixels)
+}
+
+/// Decodes a picture on white. `fit` decides by its size how large it will be,
+/// and which part of that is wanted.
+fn open(
+    file: &[u8],
+    fit: impl FnOnce(u32, u32) -> ((u32, u32), Option<WICRect>),
+) -> Result<(Vec<u8>, u32, u32)> {
+    let known = file.starts_with(&[0xff, 0xd8, 0xff])
+        || file.starts_with(b"\x89PNG")
+        || file.starts_with(b"GIF8")
+        || (file.starts_with(b"RIFF") && file.get(8..12) == Some(b"WEBP"));
+    ensure!(known, "that is not a picture");
+    let _com = Com::start();
+    // SAFETY: `file` outlives the stream, and `pixels` is exactly as large as
+    // the part that is copied into it.
+    unsafe {
+        let factory: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let stream = factory.CreateStream()?;
+        stream.InitializeFromMemory(file)?;
+        let decoder = factory.CreateDecoderFromStream(
+            &stream,
+            std::ptr::null(),
+            WICDecodeMetadataCacheOnDemand,
+        )?;
+        let frame = decoder.GetFrame(0)?;
+        let (mut width, mut height) = (0, 0);
+        frame.GetSize(&mut width, &mut height)?;
+        ensure!(
+            width.min(height) > 0 && width.max(height) <= HUGE,
+            "the picture has an unusual size"
+        );
+        let ((wide, high), part) = fit(width, height);
+        let plain = factory.CreateFormatConverter()?;
+        plain.Initialize(
+            &frame,
+            &GUID_WICPixelFormat32bppPBGRA,
+            WICBitmapDitherTypeNone,
+            None,
+            0.0,
+            WICBitmapPaletteTypeCustom,
+        )?;
+        let small = factory.CreateBitmapScaler()?;
+        small.Initialize(&plain, wide, high, WICBitmapInterpolationModeFant)?;
+        let (wide, high) = part.map_or((wide, high), |p| (p.Width as u32, p.Height as u32));
+        let mut pixels = vec![0u8; wide as usize * high as usize * 4];
+        let part = part.as_ref().map_or(std::ptr::null(), std::ptr::from_ref);
+        small.CopyPixels(part, wide * 4, &mut pixels)?;
+        for p in pixels.as_chunks_mut::<4>().0 {
+            let white = 255 - p[3];
+            for c in &mut p[..3] {
+                *c = c.saturating_add(white);
+            }
+        }
+        Ok((pixels, wide, high))
+    }
 }
 
 fn pixels(window: &Window) -> Result<(Vec<u8>, u32, u32)> {
@@ -177,5 +272,41 @@ mod tests {
         let at = jpeg.windows(2).position(|w| w == [0xff, 0xc0]).unwrap();
         let number = |i: usize| u16::from_be_bytes([jpeg[at + i], jpeg[at + i + 1]]);
         assert_eq!((number(7), number(5)), (1600, 500));
+    }
+
+    #[test]
+    fn fills_a_space_with_the_middle_of_a_picture() {
+        // Dark on the left and right, and light in the middle.
+        let (width, height) = (400usize, 100usize);
+        let mut pixels = vec![20u8; width * height * 4];
+        for (i, p) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            if (150..250).contains(&(i % width)) {
+                *p = [230; 4];
+            }
+        }
+        let file = jpeg(&pixels, width as u32, height as u32).unwrap();
+        let part = fill(&file, 50, 50).unwrap();
+        assert_eq!(part.len(), 50 * 50 * 4);
+        let middle = part.as_chunks::<4>().0[25 * 50 + 25];
+        assert!(middle[..3].iter().all(|c| *c > 220), "{middle:?}");
+
+        let small = shrink(&file, 200).unwrap();
+        assert!(small.len() < file.len());
+        // Never larger than it was.
+        assert_eq!(open(&small, |w, h| ((w, h), None)).unwrap().1, 200);
+        assert_eq!(open(&file, |w, h| ((w, h), None)).unwrap().2, 100);
+    }
+
+    #[test]
+    fn refuses_what_is_not_a_picture() {
+        for file in [
+            &b"<svg xmlns='http://www.w3.org/2000/svg'/>"[..],
+            b"",
+            b"\xff\xd8\xff",
+            b"RIFF1234WEBPnothing",
+        ] {
+            assert!(shrink(file, 100).is_err());
+            assert!(fill(file, 10, 10).is_err());
+        }
     }
 }

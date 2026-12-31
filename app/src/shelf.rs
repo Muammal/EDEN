@@ -122,7 +122,8 @@ impl Shelf {
         places
     }
 
-    pub fn add_folder(&self, path: &Path) -> Result<()> {
+    /// Returns the name Eden uses for it.
+    pub fn add_folder(&self, path: &Path) -> Result<String> {
         let path = folder::may_be_added(path)?;
         let own = self.file.as_deref().and_then(Path::parent);
         if let Some(own) = own.and_then(|f| f.canonicalize().ok()) {
@@ -133,10 +134,12 @@ impl Shelf {
         self.change(|data| {
             ensure!(data.folders.len() < FOLDERS, "that is enough folders");
             if !data.folders.contains(&path) {
-                data.folders.push(path);
+                data.folders.push(path.clone());
             }
             Ok(())
-        })
+        })?;
+        let place = self.places().into_iter().find(|p| p.path == path);
+        Ok(place.map(|p| p.name).unwrap_or_default())
     }
 
     /// Takes the folder off the list. Nothing happens to the folder itself.

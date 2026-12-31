@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { eden, invoke } from "./eden.svelte";
+  import { invoke, openChat, workIn } from "./eden.svelte";
 
   let folders = $state<[string, string][] | null>(null);
   let error = $state("");
@@ -25,8 +25,8 @@
 </script>
 
 <div class="page">
-  <header><h1>Folders</h1></header>
-  <p>Add a folder, and Eden can read, search and change the files in it. Before a change, Eden shows it to you and asks, and it keeps the old version. What Eden reads goes to your language model.</p>
+  <header><h1>Work folders</h1></header>
+  <p>These are folders on this computer. Add one, and Eden can read, search and change the files in it. Before a change, Eden shows it to you and asks, and it keeps the old version. What Eden reads goes to your language model.</p>
   <button class="gold add" disabled={busy} onclick={() => act("add_folder")}>Add a folder</button>
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   {#if folders?.length}
@@ -34,11 +34,12 @@
       {#each folders as [name, path] (name)}
         <li>
           <span class="what"><strong>{name}</strong><span class="path">{path}</span></span>
+          <button class="link" onclick={() => { openChat(null); workIn(name); }} aria-label={`Start a chat that works in “${name}”`}>Chat in it</button>
           <button class="link" disabled={busy} onclick={() => act("remove_folder", { name })} aria-label={`Take “${name}” off the list`}>Take off the list</button>
         </li>
       {/each}
     </ul>
-    <p class="hint">Now ask, for example: “What is in my {folders[0][0]} folder?” <button class="link" onclick={() => (eden.view = "chat")}>Go to the chat</button></p>
+    <p class="hint">Eden can work in all of them. To keep a chat to one folder, choose “Chat in it”, or the button “Folder” under the message box. Then ask, for example: “What is in here?”</p>
   {:else if folders}
     <p class="hint">No folders yet. Eden can still find files by name and open them, but not read them.</p>
   {/if}

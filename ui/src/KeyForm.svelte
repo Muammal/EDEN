@@ -1,7 +1,7 @@
 <script lang="ts">
   import { invoke } from "./eden.svelte";
 
-  let { id, name, about, saved, changed }: { id: string; name: string; about: string; saved: boolean; changed: () => void } = $props();
+  let { id, name, about, free = true, saved, changed }: { id: string; name: string; about: string; free?: boolean; saved: boolean; changed: () => void } = $props();
   let value = $state("");
   let busy = $state(false);
   let note = $state("");
@@ -39,7 +39,7 @@
   <header>
     <label for={id}>{name}</label>
     {#if saved}<span class="saved">Saved</span>{/if}
-    <button type="button" class="link" onclick={() => invoke("open_key_page", { id })}>Get a free key</button>
+    <button type="button" class="link" onclick={() => invoke("open_key_page", { id })}>{free ? "Get a free key" : "Get a key"}</button>
   </header>
   <p>{about}</p>
   <div class="row">

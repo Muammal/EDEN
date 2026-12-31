@@ -23,6 +23,15 @@ static SHOWN: Mutex<Vec<ToastNotification>> = Mutex::new(Vec::new());
 
 /// Shows a reminder that stays on the screen until it is answered.
 pub fn show(title: &str, detail: &str, clicked: impl Fn(Click) + Send + 'static) -> Result<()> {
+    send(content(title, detail), clicked)
+}
+
+/// Shows something that goes away by itself.
+pub fn tell(title: &str, detail: &str, clicked: impl Fn() + Send + 'static) -> Result<()> {
+    send(short_content(title, detail), move |_| clicked())
+}
+
+fn send(content: String, clicked: impl Fn(Click) + Send + 'static) -> Result<()> {
     // Windows shows notifications only for apps whose name it knows.
     set_text(
         &format!(r"Software\Classes\AppUserModelId\{APP_ID}"),
@@ -30,7 +39,7 @@ pub fn show(title: &str, detail: &str, clicked: impl Fn(Click) + Send + 'static)
         "Eden",
     )?;
     let document = XmlDocument::new()?;
-    document.LoadXml(&HSTRING::from(content(title, detail)))?;
+    document.LoadXml(&HSTRING::from(content))?;
     let toast = ToastNotification::CreateToastNotification(&document)?;
     toast.Activated(&TypedEventHandler::<ToastNotification, IInspectable>::new(
         move |_, event| {
@@ -73,6 +82,14 @@ fn content(title: &str, detail: &str) -> String {
     )
 }
 
+fn short_content(title: &str, detail: &str) -> String {
+    format!(
+        r#"<toast launch="open"><visual><binding template="ToastGeneric"><text>{}</text><text>{}</text></binding></visual><audio silent="true"/></toast>"#,
+        escape(title),
+        escape(detail)
+    )
+}
+
 fn escape(text: &str) -> String {
     text.chars()
         .filter(|c| !c.is_control())
@@ -94,6 +111,8 @@ mod tests {
     fn any_text_makes_a_valid_notification() {
         let document = XmlDocument::new().unwrap();
         let text = content("Buy <milk> & \"eggs\" \u{0}", "Reminder, 14:00");
+        document.LoadXml(&HSTRING::from(text)).unwrap();
+        let text = short_content("Good <morning>", "Ada & \"Bob\"");
         document.LoadXml(&HSTRING::from(text)).unwrap();
     }
 }

@@ -49,7 +49,7 @@ pub fn act(quick: &Quick) -> Result<String> {
             })?;
         }
         Quick::Media(key) => sound::media(*key)?,
-        Quick::Show(_) => bail!("pointing works differently"),
+        Quick::Show(_) | Quick::Briefing => bail!("this works differently"),
     }
     Ok(String::new())
 }

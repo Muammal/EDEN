@@ -21,6 +21,21 @@ const DAYS: [&str; 7] = [
     "Saturday",
 ];
 
+const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+
 pub fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -74,6 +89,15 @@ impl Local {
         })
     }
 
+    /// So many days after 1 January 1970, at this second of the day.
+    pub fn on(day: i64, second: i64) -> Self {
+        Self {
+            day: day + second.div_euclid(DAY),
+            minute: second.rem_euclid(DAY) / 60,
+            second: second.rem_euclid(60),
+        }
+    }
+
     pub fn moment(self) -> Option<i64> {
         let local = split(self.day * DAY + self.minute * 60 + self.second)?;
         let mut world = SYSTEMTIME::default();
@@ -101,6 +125,13 @@ impl Local {
 
     pub fn time(self) -> String {
         format!("{:02}:{:02}", self.minute / 60, self.minute % 60)
+    }
+
+    /// "Thursday, 31 December"
+    pub fn spoken_date(self) -> String {
+        let date = split(self.day * DAY).unwrap_or_default();
+        let month = MONTHS[usize::from(date.wMonth.clamp(1, 12)) - 1];
+        format!("{}, {} {month}", DAYS[self.weekday()], date.wDay)
     }
 
     /// "Thursday, 2026-12-31, 14:00"
@@ -175,6 +206,7 @@ mod tests {
     fn reads_and_writes_dates() {
         let t = Local::parse("2026-12-31T14:05").unwrap();
         assert_eq!(t.full(), "Thursday, 2026-12-31, 14:05");
+        assert_eq!(t.spoken_date(), "Thursday, 31 December");
         assert_eq!(t.at(8 * 60, 2).full(), "Saturday, 2027-01-02, 08:00");
         assert!(t.at(0, 2).is_weekend() && !t.is_weekend());
         for bad in [

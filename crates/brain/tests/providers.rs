@@ -195,6 +195,35 @@ fn checks_keys() {
     assert_eq!(check_key(&bad, "k"), Err(Failure::KeyRejected));
 }
 
+#[test]
+fn lists_models_in_either_form() {
+    for body in [
+        r#"{"data":[{"id":"models/a","created":5},{"id":"b"},{"no":1}]}"#,
+        r#"[{"id":"a","created":5},{"id":"b"}]"#,
+    ] {
+        let answer = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let (url, _) = server(Box::leak(answer.into_boxed_str()));
+        let all = eden_brain::models(&url, "k").unwrap();
+        let all: Vec<_> = all.iter().map(|m| (m.id.as_str(), m.created)).collect();
+        assert_eq!(all, [("a", 5), ("b", 0)]);
+    }
+}
+
+#[test]
+fn says_when_another_model_answered() {
+    let (url, _) = server(BAD_KEY);
+    let (good, _) = server(GOOD);
+    let brain = Brain::new(vec![provider("Chosen", &url), provider("Other", &good)]).chosen(true);
+    let (outcome, _) = ask(&brain);
+    assert!(matches!(outcome, Outcome::Answered(name) if name == "Other"));
+    let why = Some(Failure::KeyRejected);
+    assert_eq!(brain.replaced_by("Other"), Some(("Chosen", why)));
+    assert_eq!(brain.replaced_by("Chosen"), None);
+}
+
 /// Reaches the real services with a placeholder for a key, to check addresses and encryption.
 #[test]
 #[ignore]
@@ -336,4 +365,48 @@ fn pictures_only_go_to_a_model_that_sees() {
     assert!(matches!(outcome, Outcome::Answered(name) if name == "B"));
     assert_eq!(blind_count.load(Ordering::SeqCst), 0);
     assert_eq!(seeing_count.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn counts_requests_and_reads_what_is_left() {
+    let (url, _) = server(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\
+x-ratelimit-limit-requests: 100\r\nx-ratelimit-remaining-requests: 97\r\n\
+x-ratelimit-reset-requests: 43m12.5s\r\n\r\n\
+data: {\"choices\":[{\"delta\":{\"content\":\"Hi.\"}}]}\n\ndata: [DONE]\n\n",
+    );
+    let (plain, _) = server(GOOD);
+    for (url, key, expected) in [
+        (&url, true, Some((Some(100), Some(97), Some(2592.5)))),
+        (&plain, true, Some((None, None, None))),
+        // A model on this computer has no limit.
+        (&plain, false, None),
+    ] {
+        let mut one = provider("one", url);
+        one.key = one.key.filter(|_| key);
+        let seen = Arc::new(Mutex::new(None));
+        let to = seen.clone();
+        let brain = Brain::new(vec![one]).counted(move |u| {
+            let full = u.full_in.map(|d| d.as_secs_f64());
+            *to.lock().unwrap() = Some((u.limit, u.left, full));
+        });
+        assert!(matches!(ask(&brain).0, Outcome::Answered(_)));
+        assert_eq!(*seen.lock().unwrap(), expected);
+    }
+}
+
+#[test]
+fn finds_models_on_this_computer() {
+    const LIST: &str = "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n\
+{\"models\":[{\"name\":\"a:3b\",\"size\":2000},{\"name\":\"embed\",\"size\":5}]}";
+    const TALKS: &str = "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n\
+{\"capabilities\":[\"completion\",\"tools\"]}";
+    const EMBEDS: &str = "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n\
+{\"capabilities\":[\"embedding\"]}";
+    let (url, _) = server_with(vec![LIST, TALKS, EMBEDS]);
+    let found = offline::models(&url).unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!((found[0].name.as_str(), found[0].size), ("a:3b", 2000));
+    assert!(found[0].tools && !found[0].sees);
+    assert_eq!(offline::models("http://127.0.0.1:9/v1"), None);
 }
