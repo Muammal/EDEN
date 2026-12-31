@@ -1,10 +1,17 @@
 <script lang="ts">
   import { eden, invoke, type Message } from "./eden.svelte";
+  import Icon from "./Icon.svelte";
+  import { PAPER } from "./icons";
   import { render } from "./markdown";
   import Thoughts from "./Thoughts.svelte";
 
   let { message, writing = false, last = false, found = false }: { message: Message; writing?: boolean; last?: boolean; found?: boolean } = $props();
   let copied = $state(false);
+  /** What was written, and the files that came with it. */
+  const sent = $derived.by(() => {
+    const [, text, names] = message.text.match(/^([^]*?)\n\n((?:Attached: .+(?:\n|$))+)$/) ?? ["", message.text, ""];
+    return { text, files: names.split("\n").filter(Boolean).map((line) => line.slice(10)) };
+  });
   let put = $state<"" | "busy" | "done">("");
   let problem = $state("");
 
@@ -36,7 +43,10 @@
       {#each message.pictures as picture, i (i)}<img src={picture} alt="Sent by you" />{/each}
     </div>
   {/if}
-  <div class={["mine", { found }]} {@attach show} dir="auto">{message.text}</div>
+  {#if sent.files.length}
+    <div class="files">{#each sent.files as name, i (i)}<span dir="auto"><Icon path={PAPER} />{name}</span>{/each}</div>
+  {/if}
+  <div class={["mine", { found }]} {@attach show} dir="auto">{sent.text}</div>
 {:else}
   <article class={{ writing }}>
     {#if message.thoughts.length}<Thoughts thoughts={message.thoughts} working={writing && !message.text} />{/if}
@@ -65,6 +75,9 @@
 {/if}
 
 <style>
+  .files { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-bottom: 8px; }
+  .files span { display: flex; align-items: center; gap: 8px; max-width: 100%; padding: 6px 16px 6px 12px; border-radius: var(--eden-radius-pill); background: var(--eden-surface); overflow-wrap: anywhere; }
+  .files :global(svg) { width: 20px; height: 20px; flex: none; }
   .pictures { display: flex; justify-content: flex-end; gap: 8px; margin-bottom: 8px; }
   .pictures img { object-fit: cover; max-width: min(240px, 45%); max-height: 200px; border-radius: var(--eden-radius-s); }
   /* They share the width, however many there are. */

@@ -2,16 +2,19 @@
 
 An always-on voice assistant for Windows, written in Rust. It listens, holds a spoken
 conversation, has a chat window, researches online, looks at pictures, works in the
-folders you give it, acts on this computer, remembers what you ask it to, and reminds you.
+folders you give it, acts on this computer, keeps your calendar, reminders and notes, and
+works with services such as Gmail, Notion and Claude.
 
 ## Install
 
-Run `EdenData/Eden-Setup.exe`. It installs Eden for the current user, without
+Download `Eden-Setup.exe` from the [latest release](https://github.com/Muammal/EDEN/releases/latest)
+and run it. It is not signed, so Windows may warn about an unknown publisher: "More info" and
+"Run anyway" starts it. It needs Windows 10 or 11 with 64 bits and about 1.5 GB. It installs Eden for the current user, without
 administrator rights, and asks for the folder, a desktop shortcut and whether to start
 with Windows, which the tray menu can change later. Running a newer one updates Eden. The
 first start shows how to add a key and test the microphone.
 Uninstall it from Windows Settings, which asks whether to delete your data too. To build
-the installer:
+`EdenData/Eden-Setup.exe` yourself:
 
     node ui/build.mjs
     cargo build --release -p eden
@@ -19,8 +22,10 @@ the installer:
 
 ## Use
 
-Say "Hey Eden", or hold Ctrl+Win+H, and speak. After a reply you can answer for a few
-seconds without the wake word. Say "stop", or call Eden again, to cut it off.
+Say "Hey Eden", or hold Ctrl+Win+H, and speak. After a reply you can answer without the
+wake word. Say "stop", "stop listening" or "that's all" and Eden stops talking and listening
+until you call it again. If it hears nothing for 10 seconds, it stops by itself. "Settings"
+changes that time, or has Eden listen only when called.
 Ctrl+Win+Shift+H mutes it, which closes the microphone. A small sun at the top of
 the screen shows when it is listening, thinking or speaking. It hides while Eden's own
 window is in front.
@@ -57,10 +62,30 @@ click what to do: "make this friendlier", "translate this", "explain this". The 
 appears in the window, where a click puts it in place of the selected text or copies it.
 The text goes to the language model.
 
-**Calendar** shows the next seven days of up to three calendars, which you connect with their
-private iCal address. "What's on today?" or "Good morning" tells you your appointments,
+**Plugins**, under "Settings", are what Eden can do, each with a switch: calendar, reminders,
+focus timer, notes and lists, web, weather, money, memory, skills, apps, work folders, sound,
+screen, and working in other apps. What is off leaves the menu, and the language model does not
+hear of it. "Turn off the calendar plugin" works too, and nothing is deleted.
+
+**Calendar** is Eden's own, with days and dates to click, events that repeat, and a reminder
+before each appointment. Next to them it shows up to three other calendars, which you connect
+with their private iCal address and Eden only reads. "Put the dentist on Friday at 3" adds an
+event, and a file takes all of them to another calendar. "What's on today?" or "Good morning" tells you your appointments,
 reminders and the weather, without the language model. The same can come by itself every day
-at a time you choose. Eden only reads calendars.
+at a time you choose.
+
+**Notes** are pages and lists that you and Eden both write in: "add milk to my shopping list".
+"Start a focus timer" works in rounds with breaks.
+
+**Connectors**, under "Settings", let Eden use other services through the Model Context
+Protocol (MCP): Gmail and the other Google services, Outlook and OneDrive, Notion, Todoist,
+Linear, Jira, GitHub and more, or any MCP server you add. You sign in on the page of the
+service. Google asks for a client of your own, which is free, and Eden shows how to make it.
+For Outlook and OneDrive, Eden runs an open program that is not by Microsoft
+([ms-365-mcp-server](https://github.com/softeria/ms-365-mcp-server)), and which needs Node.js.
+
+**Eden in Claude**, on the same page, lets Claude Desktop and Claude Code read and add to your
+calendar, reminders and notes. It is off until you switch it on, and cannot delete anything.
 
 **Settings** has what Eden should call you, where you live, what it should know about you and
 how long its answers should be, then the theme, text size, sounds and how long Eden listens
@@ -77,7 +102,8 @@ GitHub once a day, unless you switch that off. It tells you, but never installs 
 The buttons under the message box choose how Eden answers the next message, except for
 **Folder**, which stays with the chat:
 
-- **Picture** adds up to two pictures. Pasting and dropping them works too. By voice, ask
+- **Add files** adds pictures, PDF, Word, Excel, PowerPoint and text files to your question.
+  Pasting and dropping them works too. By voice, ask
   "what does this error on my screen mean?", and Eden looks at the window in front.
 - **Folder** lets the chat work in one folder on this computer, and in no other. "What is in
   here?" then means that folder. This counts for what you say in that chat too.
@@ -91,7 +117,7 @@ read or checked. Research and thinking use several free requests for one answer,
 limit for a minute is reached, Eden waits and goes on.
 
 Under **Work folders** you add folders that Eden may work in. It lists, searches and reads what is
-in them, also Word, PowerPoint, LibreOffice and PDF files, and writes plain text files.
+in them, also Word, Excel, PowerPoint, LibreOffice and PDF files, and writes plain text files.
 
 A **skill** is a set of instructions for one kind of task, such as a quiz or meeting notes.
 Use one from the page "Skills", switch it on so that Eden picks it by itself, or write your
@@ -112,6 +138,7 @@ with a Groq key (with free requests of its own), and at last Wikipedia.
   process that only exists while they are needed
 - `crates/brain`: language models with fallback, on the internet and in Ollama
 - `crates/web`: web search, pictures, research, models on Hugging Face, page reading, weather (Open-Meteo, for non-commercial use)
+- `crates/connect`: the Model Context Protocol in both directions, and signing in to services
 - `crates/hands`: apps, files, added folders, volume, media keys, open windows, the window in
   front and a picture of it, finding a button by its name, and running NOCA
 - `installer`: the NSIS script. Building it needs NSIS in `EdenData/setup/nsis`
@@ -138,8 +165,11 @@ language model. Search words go to the search service. The names of models you s
 For the pictures beside the results, Eden visits those three sites. Pictures you ask for come
 from Wikimedia Commons or, if that has none, Openverse; the sources name who made them.
 None of these pictures go to the language model.
-Chats are saved in `chats.db` in that folder, unless `keep_chats` is off. Memory and
-reminders are in `memory.db`, folders and skills in `shelf.json`. The whole memory goes to the language model with every request. The log never
+What a connected service answers goes to the language model. Sign-ins are in the Credential
+Manager, and `connectors.json` only has the names of the services and what they can do. For
+money, Eden asks Frankfurter for the exchange rate and tells it only the two currencies.
+Chats are saved in `chats.db` in that folder, unless `keep_chats` is off. Memory, reminders,
+your calendar and notes are in `memory.db`, folders and skills in `shelf.json`. The whole memory goes to the language model with every request. The log never
 contains what was said. "Backup and about" saves chats, memory, reminders and your own
 skills to one unencrypted file, and restores them.
 
@@ -171,9 +201,9 @@ typefaces are listed in `installer/THIRD-PARTY.txt`.
 
 | | Examples |
 |---|---|
-| At once | open an app, a site you named, or a document; find files by name; volume; media keys; scroll, go back, zoom, minimize, take a screenshot; point at something; look at the window in front if you ask about it; read in an added folder; read your calendar |
+| At once | look something up in a connected service; add an event or a note; open an app, a site you named, or a document; find files by name; volume; media keys; scroll, go back, zoom, minimize, take a screenshot; point at something; look at the window in front if you ask about it; read in an added folder; read your calendar |
 | After your OK | open a site you did not name; work in another app's window; look at a window you did not ask about; write a note in an added folder |
-| After a click, every time | open a program file or a longer address you did not name; put a text in place of a selected one; press anything in a window that may send, delete, buy, install or agree; write a file that programs read, such as code |
+| After a click, every time | change, send or delete anything in a connected service; remove an event or a note; open a program file or a longer address you did not name; put a text in place of a selected one; press anything in a window that may send, delete, buy, install or agree; write a file that programs read, such as code |
 | Never | terminals, password managers, system tools, Eden's own window; password fields; files outside the added folders; files with keys or passwords; deleting a file |
 
 Your OK is a click in Eden's window or, in a spoken conversation, "allow" and the number

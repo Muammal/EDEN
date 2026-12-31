@@ -1,7 +1,9 @@
 //! One readable file with the chats, memories and reminders. Restoring adds
 //! what is missing and never replaces or deletes anything.
 
+use crate::events::Entry;
 use crate::notebook::{Memory, Notebook, Reminder};
+use crate::notes::Note;
 use crate::shelf::{Shelf, Skill};
 use crate::store::{ChatCopy, Store};
 use anyhow::{ensure, Context, Result};
@@ -20,6 +22,11 @@ struct Backup {
     /// The ones the user has written.
     #[serde(default)]
     skills: Vec<Skill>,
+    /// The user's own calendar.
+    #[serde(default)]
+    events: Vec<Entry>,
+    #[serde(default)]
+    notes: Vec<Note>,
 }
 
 /// What was saved or restored.
@@ -29,6 +36,8 @@ pub struct Count {
     pub memories: usize,
     pub reminders: usize,
     pub skills: usize,
+    pub events: usize,
+    pub notes: usize,
     /// Already there, or in the past.
     pub skipped: usize,
 }
@@ -44,6 +53,8 @@ pub fn save(path: &Path, store: &Store, notebook: &Notebook, shelf: &Shelf) -> R
             .filter(|r| r.due.is_some())
             .collect(),
         skills: shelf.own_skills(),
+        events: notebook.events()?,
+        notes: notebook.notes()?,
     };
     // An older backup of the same name must survive a full disk.
     let unfinished = path.with_extension("unfinished");
@@ -56,6 +67,8 @@ pub fn save(path: &Path, store: &Store, notebook: &Notebook, shelf: &Shelf) -> R
         memories: backup.memories.len(),
         reminders: backup.reminders.len(),
         skills: backup.skills.len(),
+        events: backup.events.len(),
+        notes: backup.notes.len(),
         skipped: 0,
     })
 }
@@ -73,8 +86,15 @@ pub fn restore(path: &Path, store: &Store, notebook: &Notebook, shelf: &Shelf) -
         backup.eden_backup == FORMAT,
         "this backup was made by a newer Eden"
     );
-    let all =
-        backup.chats.len() + backup.memories.len() + backup.reminders.len() + backup.skills.len();
+    let all = [
+        backup.chats.len(),
+        backup.memories.len(),
+        backup.reminders.len(),
+        backup.skills.len(),
+        backup.events.len(),
+        backup.notes.len(),
+    ];
+    let all: usize = all.iter().sum();
     let mut count = Count {
         chats: store.add_copies(&backup.chats)?,
         ..Default::default()
@@ -88,7 +108,21 @@ pub fn restore(path: &Path, store: &Store, notebook: &Notebook, shelf: &Shelf) -
     for s in &backup.skills {
         count.skills += usize::from(shelf.restore_skill(s)?);
     }
-    count.skipped = all - count.chats - count.memories - count.reminders - count.skills;
+    for e in &backup.events {
+        count.events += usize::from(notebook.restore_event(e)?);
+    }
+    for n in &backup.notes {
+        count.notes += usize::from(notebook.restore_note(n)?);
+    }
+    let back = [
+        count.chats,
+        count.memories,
+        count.reminders,
+        count.skills,
+        count.events,
+        count.notes,
+    ];
+    count.skipped = all - back.iter().sum::<usize>();
     Ok(count)
 }
 

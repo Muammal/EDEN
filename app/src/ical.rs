@@ -2,6 +2,7 @@
 //! repeat, and the time zones they are in.
 
 use crate::clock::{Local, DAY};
+use crate::events;
 use serde::Serialize;
 use std::collections::HashMap;
 
@@ -19,6 +20,10 @@ pub struct Event {
     pub all_day: bool,
     pub title: String,
     pub place: String,
+    /// Its number in the user's own calendar.
+    pub own: Option<i64>,
+    /// The connected calendar it is from, or empty.
+    pub calendar: String,
 }
 
 /// A calendar as it was read, small enough to be kept in memory.
@@ -225,6 +230,8 @@ impl Calendar {
                         all_day: e.start.place == Place::AllDay,
                         title: e.title.clone(),
                         place: e.place.clone(),
+                        own: events::number(&e.uid),
+                        calendar: String::new(),
                     });
                 }
             }

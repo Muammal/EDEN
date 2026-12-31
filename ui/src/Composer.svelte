@@ -1,23 +1,28 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import ChatModel from "./ChatModel.svelte";
-  import { eden, invoke, workIn, type Mode } from "./eden.svelte";
+  import { eden, invoke, on, workIn, type Mode } from "./eden.svelte";
   import Icon from "./Icon.svelte";
-  import { CHECK, CROSS, FOLDER, PLUS } from "./icons";
+  import { CHECK, CROSS, FOLDER, GLOBE, PAPER, PLUS } from "./icons";
   import Menu from "./Menu.svelte";
-  import { MOST, picturesIn, prepare, type Picture } from "./pictures";
+  import { isPicture, MOST, picturesIn, prepare, type Picture } from "./pictures";
 
-  const modes: { mode: Mode; name: string; about: string; icon: string }[] = [
-    { mode: "browse", name: "Browse", about: "Answer from the web", icon: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18" },
+  const allModes: { mode: Mode; name: string; about: string; icon: string }[] = [
+    { mode: "browse", name: "Browse", about: "Answer from the web", icon: GLOBE },
     { mode: "research", name: "Deep research", about: "Read several pages and compare them. Takes up to a few minutes and more of your free requests.", icon: "M4 5h7v14H4zM13 5h3v14h-3zM18 6l2.5-.6 2 13-2.5.6z" },
     { mode: "think", name: "Think", about: "Work it out in steps that you can open. Uses more of your free requests.", icon: "M9 17h6M10 20h4M12 3a6 6 0 0 0-3.5 10.9V15h7v-1.1A6 6 0 0 0 12 3" },
   ];
+
+  const modes = $derived(allModes.filter((m) => m.mode === "think" || on("web")));
 
   let text = $state("");
   let box = $state<HTMLTextAreaElement>();
   let chooser = $state<HTMLInputElement>();
   let mode = $state<Mode>("auto");
   let pictures = $state<Picture[]>([]);
+  /** The names of the files for the next message, and how many are being read. */
+  let files = $state<string[]>([]);
+  let reading = $state(0);
   let problem = $state("");
   let over = $state(false);
   let menu: Menu;
@@ -28,7 +33,7 @@
   const busy = $derived(["thinking", "asking", "speaking"].includes(eden.look));
   const listening = $derived(eden.look === "listening");
   // One button: it sends what is written, stops Eden, or lets you talk.
-  const act = $derived(text.trim() || pictures.length ? "Send" : busy || listening ? "Stop" : eden.look === "muted" ? "The microphone is muted" : "Talk to Eden");
+  const act = $derived(text.trim() || pictures.length || files.length ? "Send" : busy || listening ? "Stop" : eden.look === "muted" ? "The microphone is muted" : "Talk to Eden");
 
   onMount(() => box?.focus());
 
@@ -58,8 +63,8 @@
 
   async function send(idea?: string) {
     if (idea) text = idea;
-    if (!text.trim() && !pictures.length) return;
-    const request = { text, aloud: eden.aloud, mode, skill: eden.skill?.id ?? null, pictures: $state.snapshot(pictures) };
+    if ((!text.trim() && !pictures.length && !files.length) || reading) return;
+    const request = { text, aloud: eden.aloud, mode, skill: eden.skill?.id ?? null, pictures: $state.snapshot(pictures), files: $state.snapshot(files) };
     try {
       await invoke("send", { request });
     } catch (why) {
@@ -67,12 +72,37 @@
       return;
     }
     // Every choice is for one message, because the free requests are few.
-    [text, mode, pictures, problem, eden.skill] = ["", "auto", [], "", null];
+    [text, mode, pictures, files, problem, eden.skill] = ["", "auto", [], [], "", null];
   }
 
-  async function attach(files: Blob[]) {
+  /** Eden keeps a copy of each file, and says at once if it cannot be read. */
+  async function read(file: File) {
+    if (files.length >= 5) return "Eden can take 5 files at a time.";
+    if (file.size > 40 * 2 ** 20) return `“${file.name}” is larger than 40 MB.`;
+    reading++;
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      files.push(await invoke<string>("attach", bytes, { headers: { name: encodeURIComponent(file.name) } }));
+    } catch (why) {
+      return `“${file.name}” was not added: ${why}.`;
+    } finally {
+      reading--;
+    }
+    return "";
+  }
+
+  function leaveOut(name: string) {
+    files = files.filter((other) => other !== name);
+    invoke("unattach", { name });
+  }
+
+  async function attach(all: File[]) {
     problem = "";
-    for (const file of files) {
+    for (const file of all) {
+      if (!isPicture(file)) {
+        problem ||= await read(file);
+        continue;
+      }
       if (pictures.length >= MOST) {
         problem = `Eden can look at ${MOST} pictures at a time.`;
         return;
@@ -98,9 +128,7 @@
     if (!event.dataTransfer?.types.includes("Files")) return;
     event.preventDefault();
     over = false;
-    const files = picturesIn(event.dataTransfer);
-    if (files.length) attach(files);
-    else problem = "Only pictures can be dropped here. For other files, choose the folder they are in with the button “Folder”.";
+    attach([...event.dataTransfer.files]);
   }
 
   function ondragover(event: DragEvent) {
@@ -118,7 +146,7 @@
 
   function onsubmit(event: SubmitEvent) {
     event.preventDefault();
-    if (text.trim() || pictures.length) send();
+    if (text.trim() || pictures.length || files.length) send();
     else invoke(act === "Stop" ? "stop" : "talk");
   }
 
@@ -132,13 +160,19 @@
 
 {#if problem}<p class="error" role="alert">{problem}</p>{/if}
 <form class={["composer", { over }]} {onsubmit} {onpaste}>
-  {#if pictures.length || eden.skill}
+  {#if pictures.length || files.length || reading || eden.skill}
     <div class="with">
       {#if eden.skill}
         <span class="skill">Skill: {eden.skill.name}
           <button type="button" aria-label={`Do not use the skill “${eden.skill.name}”`} onclick={() => (eden.skill = null)}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="m7 7 10 10M17 7 7 17" /></svg></button>
         </span>
       {/if}
+      {#each files as name (name)}
+        <span class="skill"><Icon path={PAPER} /><span class="name" dir="auto">{name}</span>
+          <button type="button" aria-label={`Do not send “${name}”`} onclick={() => leaveOut(name)}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="m7 7 10 10M17 7 7 17" /></svg></button>
+        </span>
+      {/each}
+      {#if reading}<span class="skill reading" role="status">Reading the file…</span>{/if}
       {#each pictures as picture, i (picture.small)}
         <span class="picture">
           <img src={picture.small} alt="Picture {i + 1} to send" />
@@ -157,7 +191,7 @@
     </div>
   {/if}
   <div class="line">
-  <textarea bind:this={box} bind:value={text} {onkeydown} rows="1" dir="auto" aria-label="Message to Eden" placeholder={over ? "Drop the picture here" : listening ? "Listening" : eden.selected ? "What should I do with it?" : eden.skill?.example ? `For example: ${eden.skill.example}` : "Ask anything"}></textarea>
+  <textarea bind:this={box} bind:value={text} {onkeydown} rows="1" dir="auto" aria-label="Message to Eden" placeholder={over ? "Drop it here" : listening ? "Listening" : eden.selected ? "What should I do with it?" : eden.skill?.example ? `For example: ${eden.skill.example}` : "Ask anything"}></textarea>
   <ChatModel bind:problem />
   <button type="button" class={["icon", "aloud", { on: eden.aloud }]} aria-pressed={eden.aloud} aria-label="Read answers aloud" title={eden.aloud ? "Typed messages are answered aloud" : "Typed messages are answered in writing only"} onclick={toggleAloud}>
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10v4h3l5 4V6L7 10z" fill="currentColor" />{#if eden.aloud}<path d="M16 9.5a4 4 0 0 1 0 5M18.5 7a8 8 0 0 1 0 10" />{:else}<path d="m16.5 9.5 5 5M21.5 9.5l-5 5" />{/if}</svg>
@@ -173,19 +207,19 @@
   </button>
   </div>
   <div class="modes" role="group" aria-label="How to answer the next message">
-    <button type="button" title="Add a picture. You can also paste one or drop it here." onclick={() => chooser?.click()}>
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M15 9h.01" /></svg><span>Picture</span>
+    <button type="button" title="Add pictures, PDF, Word, Excel, PowerPoint or text files. You can also drop them here." onclick={() => chooser?.click()}>
+      <Icon path={PAPER} /><span>Add files</span>
     </button>
-    <button type="button" class={["place", { chosen: eden.place }]} aria-haspopup="menu" title={eden.place ? `This chat works in “${eden.place}”` : "Let this chat work in a folder on this computer"} onclick={choosePlace}>
+    {#if on("folders")}<button type="button" class={["place", { chosen: eden.place }]} aria-haspopup="menu" title={eden.place ? `This chat works in “${eden.place}”` : "Let this chat work in a folder on this computer"} onclick={choosePlace}>
       <Icon path={FOLDER} /><span dir="auto">{eden.place ?? "Folder"}</span>
-    </button>
+    </button>{/if}
     {#each modes as m (m.mode)}
       <button type="button" class={{ chosen: mode === m.mode }} aria-pressed={mode === m.mode} title={m.about} onclick={() => { mode = mode === m.mode ? "auto" : m.mode; box?.focus(); }}>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d={m.icon} /></svg><span>{m.name}</span>
       </button>
     {/each}
   </div>
-  <input bind:this={chooser} type="file" accept="image/*" multiple hidden onchange={() => { attach([...(chooser?.files ?? [])]); if (chooser) chooser.value = ""; }} />
+  <input bind:this={chooser} type="file" accept="image/*,.pdf,.docx,.xlsx,.xlsm,.pptx,.odt,.txt,.md,.csv,.tsv,.rtf,.html,.json,.xml,.srt,.vtt,.tex,.py,.js,.ts,.java,.c,.cpp,.cs,.sql,.log" multiple hidden onchange={() => { attach([...(chooser?.files ?? [])]); if (chooser) chooser.value = ""; }} />
 </form>
 
 <Menu bind:this={menu} label="The folder this chat works in">
@@ -240,8 +274,11 @@
   .modes > button :global(svg) { width: 21px; height: 21px; flex: none; }
   .place span { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .skill { display: flex; align-items: center; gap: 6px; padding-left: 14px; border-radius: var(--eden-radius-pill); background: light-dark(var(--eden-color-charcoal), var(--eden-color-night)); color: var(--eden-color-sun); }
+  .skill :global(> svg) { margin-left: -4px; }
+  .name { max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .reading { padding: 5px 14px; }
   .skill button, .picture button { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; }
-  .skill svg, .picture svg { width: 18px; height: 18px; }
+  .skill :global(svg), .picture svg { width: 18px; height: 18px; }
   .selected { padding: 8px 12px 10px 16px; }
   .selected p { display: flex; align-items: center; justify-content: space-between; color: var(--eden-color-sun); }
   .selected p button { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; }

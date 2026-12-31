@@ -1,5 +1,6 @@
 //! Eden's settings file and data folder.
 
+use crate::plugins;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -33,9 +34,11 @@ sounds = true
 voice = "af_heart"
 voice_speed = 1.0
 
-# After a reply you can answer without "Hey Eden" for this many seconds.
-# 0 turns this off.
-follow_up_seconds = 6
+# After a reply you can answer without "Hey Eden".
+keep_listening = true
+
+# Eden stops listening when it has heard nothing from you for this many seconds.
+quiet_seconds = 10
 
 # With headphones on, talking over Eden interrupts it. Over loudspeakers, use
 # "Hey Eden" or the talk key instead.
@@ -68,6 +71,18 @@ keep_chats = true
 # Say reminders aloud when they are due. false shows them and only plays a chime,
 # as Eden also does while another program is using a microphone, as in a call.
 speak_reminders = true
+
+# So many minutes before an appointment in a calendar, Eden reminds you of it.
+# -1 turns this off.
+event_minutes = 10
+
+# Whether Claude, on this computer, may read and add to the calendar, reminders
+# and notes. "Connectors" in Eden's window says how to add Eden to Claude.
+claude = false
+
+# Plugins that are switched off, such as "calendar" or "web". The page "Plugins"
+# in Eden's window has them all.
+plugins_off = []
 
 # When Eden tells you every day what it brings: appointments, reminders and the
 # weather, for example "07:30". Empty turns this off.
@@ -126,7 +141,15 @@ pub struct Choices {
     pub island: bool,
     pub sounds: bool,
     pub speak_reminders: bool,
-    pub follow_up_seconds: f32,
+    /// How long before an appointment Eden reminds of it. Below 0 it does not.
+    pub event_minutes: i64,
+    /// Claude may use the calendar, reminders and notes.
+    pub claude: bool,
+    pub plugins_off: Vec<String>,
+    /// The user can answer without the wake word.
+    pub keep_listening: bool,
+    /// Eden stops listening after this many seconds without a word.
+    pub quiet_seconds: f32,
     /// "07:30", or empty for no briefing.
     pub briefing: String,
     pub check_updates: bool,
@@ -140,9 +163,9 @@ impl Choices {
         ((0..24).contains(&hour) && (0..60).contains(&minute)).then_some(hour * 60 + minute)
     }
 
-    /// How long the user can answer without the wake word. Zero turns it off.
-    pub fn follow_up(&self) -> Duration {
-        Duration::from_secs_f32(self.follow_up_seconds.clamp(0.0, 60.0))
+    /// How long Eden listens when it hears nothing.
+    pub fn quiet(&self) -> Duration {
+        Duration::from_secs_f32(self.quiet_seconds.clamp(3.0, 30.0))
     }
 
     /// The same without needless spaces and lines, and not longer than sensible.
@@ -160,7 +183,13 @@ impl Choices {
             home: line(self.home, 80),
             about_me: line(self.about_me, 600),
             text_size: self.text_size.clamp(0.8, 1.5),
-            follow_up_seconds: self.follow_up_seconds.clamp(0.0, 60.0),
+            quiet_seconds: self.quiet_seconds.clamp(3.0, 30.0),
+            event_minutes: self.event_minutes.clamp(-1, 1440),
+            plugins_off: plugins::ALL
+                .iter()
+                .filter(|p| self.plugins_off.iter().any(|id| id == p.id))
+                .map(|p| p.id.to_owned())
+                .collect(),
             briefing,
             ..self
         }
@@ -179,7 +208,8 @@ pub struct Settings {
     pub sounds: bool,
     pub voice: String,
     pub voice_speed: f32,
-    pub follow_up_seconds: f32,
+    pub keep_listening: bool,
+    pub quiet_seconds: f32,
     pub interrupt_with_voice: bool,
     pub unload_minutes: f32,
     pub name: String,
@@ -190,6 +220,9 @@ pub struct Settings {
     pub home: String,
     pub keep_chats: bool,
     pub speak_reminders: bool,
+    pub event_minutes: i64,
+    pub claude: bool,
+    pub plugins_off: Vec<String>,
     pub briefing: String,
     pub check_updates: bool,
     pub control_apps: bool,
@@ -215,7 +248,11 @@ impl Settings {
             island: self.island,
             sounds: self.sounds,
             speak_reminders: self.speak_reminders,
-            follow_up_seconds: self.follow_up_seconds,
+            event_minutes: self.event_minutes,
+            claude: self.claude,
+            plugins_off: self.plugins_off.clone(),
+            keep_listening: self.keep_listening,
+            quiet_seconds: self.quiet_seconds,
             briefing: self.briefing.clone(),
             check_updates: self.check_updates,
         }
@@ -237,6 +274,13 @@ pub fn data_dir() -> Result<PathBuf> {
 pub fn parse(text: &str) -> Result<Settings> {
     let mut merged: toml::Table = DEFAULT_FILE.parse()?;
     merged.extend(text.parse::<toml::Table>()?);
+    // Older versions had one number for this, and 0 turned it off.
+    if let Some(old) = merged.remove("follow_up_seconds") {
+        let off = old.as_float().or(old.as_integer().map(|n| n as f64)) == Some(0.0);
+        if off && !text.contains("keep_listening") {
+            merged.insert("keep_listening".into(), false.into());
+        }
+    }
     Ok(merged.try_into()?)
 }
 
@@ -295,7 +339,7 @@ pub fn save_choices(choices: &Choices) -> Result<()> {
 }
 
 /// The choices as they are written in the file.
-fn in_file(choices: &Choices) -> [(&'static str, String); 11] {
+fn in_file(choices: &Choices) -> [(&'static str, String); 15] {
     let quoted = |text: &str| toml::Value::from(text).to_string();
     let answers = match choices.answers {
         Answers::Short => "short",
@@ -311,10 +355,11 @@ fn in_file(choices: &Choices) -> [(&'static str, String); 11] {
         ("island", choices.island.to_string()),
         ("sounds", choices.sounds.to_string()),
         ("speak_reminders", choices.speak_reminders.to_string()),
-        (
-            "follow_up_seconds",
-            format!("{:.1}", choices.follow_up_seconds),
-        ),
+        ("event_minutes", choices.event_minutes.to_string()),
+        ("claude", choices.claude.to_string()),
+        ("plugins_off", format!("{:?}", choices.plugins_off)),
+        ("keep_listening", choices.keep_listening.to_string()),
+        ("quiet_seconds", format!("{:.1}", choices.quiet_seconds)),
         ("briefing", quoted(&choices.briefing)),
         ("check_updates", choices.check_updates.to_string()),
     ]
@@ -390,7 +435,11 @@ mod tests {
             island: false,
             sounds: false,
             speak_reminders: false,
-            follow_up_seconds: 10.0,
+            event_minutes: 30,
+            claude: true,
+            plugins_off: vec!["web".into(), "money".into()],
+            keep_listening: false,
+            quiet_seconds: 15.0,
             briefing: "7:05".into(),
             check_updates: false,
         }
@@ -415,7 +464,7 @@ mod tests {
                 text = replace(&text, name, &value);
             }
         }
-        assert_eq!(text.lines().count(), 13, "{text}");
+        assert_eq!(text.lines().count(), 17, "{text}");
         let all = parse(&text).unwrap();
         assert_eq!((all.choices(), all.wake_boost), (choices, 3.0));
     }

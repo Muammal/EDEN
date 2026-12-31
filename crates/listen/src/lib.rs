@@ -22,6 +22,8 @@ pub struct Settings {
     pub wake_boost: f32,
     pub wake_threshold: f32,
     pub muted: bool,
+    /// Stops listening when nobody has said anything for this long.
+    pub quiet: Duration,
 }
 
 #[derive(Debug)]
@@ -55,6 +57,8 @@ pub enum Command {
     /// Start a request as soon as anybody speaks, with no wake word needed.
     Expect(Trigger, Option<Duration>),
     StopExpecting,
+    /// Changes how long Eden listens when nobody says anything.
+    Quiet(Duration),
 }
 
 enum Message {
@@ -224,6 +228,7 @@ impl Ear {
             }
             Command::Expect(trigger, limit) => self.expect(trigger, limit),
             Command::StopExpecting => self.expecting = None,
+            Command::Quiet(time) => self.settings.quiet = time,
         }
     }
 
@@ -259,7 +264,7 @@ impl Ear {
             }
             return;
         };
-        match Capture::new(&self.settings.models, rate, trigger) {
+        match Capture::new(&self.settings.models, rate, trigger, self.settings.quiet) {
             Ok(capture) => self.expecting = Some((capture, limit.map(|l| Instant::now() + l))),
             Err(error) => (self.on_event)(Event::Problem(error.to_string())),
         }
@@ -286,7 +291,7 @@ impl Ear {
         };
         self.release_at = None;
         self.expecting = None;
-        match Capture::new(&self.settings.models, rate, trigger) {
+        match Capture::new(&self.settings.models, rate, trigger, self.settings.quiet) {
             Ok(capture) => {
                 self.capture = Some(capture);
                 (self.on_event)(Event::Listening(trigger));

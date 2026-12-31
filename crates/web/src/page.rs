@@ -91,7 +91,7 @@ pub fn unwrap_redirect(link: &str) -> Option<String> {
     decode(rest.split('&').next()?)
 }
 
-fn decode(text: &str) -> Option<String> {
+pub fn decode(text: &str) -> Option<String> {
     let (mut out, mut bytes) = (Vec::new(), text.bytes());
     while let Some(b) = bytes.next() {
         out.push(if b == b'%' {

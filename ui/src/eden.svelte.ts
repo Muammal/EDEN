@@ -3,7 +3,7 @@
 import type { SunState } from "./identity/sun";
 
 type Core = {
-  invoke<T>(command: string, args?: Record<string, unknown>): Promise<T>;
+  invoke<T>(command: string, args?: Record<string, unknown> | Uint8Array, options?: { headers: Record<string, string> }): Promise<T>;
   Channel: new <T>() => { onmessage: (message: T) => void };
 };
 const core: Core = (window as any).__TAURI__.core;
@@ -30,11 +30,23 @@ export type Choices = {
   island: boolean;
   sounds: boolean;
   speak_reminders: boolean;
-  follow_up_seconds: number;
+  /** Eden reminds this long before an appointment. Below 0 it does not. */
+  event_minutes: number;
+  /** Claude may use the calendar, reminders and notes. */
+  claude: boolean;
+  /** Plugins that are switched off, by their ids. */
+  plugins_off: string[];
+  keep_listening: boolean;
+  /** Eden stops listening after this many seconds without a word. */
+  quiet_seconds: number;
   /** "07:30", or empty for no briefing. */
   briefing: string;
   check_updates: boolean;
 };
+/** A part of Eden that can be switched off. `page` is the one that belongs to it. */
+export type Plugin = { id: string; name: string; group: string; about: string; example: string; page: string };
+/** A service that Eden can be connected to. Each tool has its name, and whether it only reads. */
+export type Connector = { id: string; name: string; group: string; about: string; way: "open" | "sign_in" | "google" | "token" | "program" | "own"; connected: boolean; on: boolean; tools: [string, boolean][] };
 /** Text that is selected in another app. */
 export type Selected = { app: string; text: string };
 /** A chat in which something was found, and the message it is in. */
@@ -43,11 +55,11 @@ export type Hit = { chat: number; title: string; text: string; message: number |
 export type Service = { id: string; name: string; about: string; free: boolean; search: boolean; saved: boolean; model: string };
 export type Theme = "system" | "light" | "dark";
 export type Look = "waiting" | "listening" | "thinking" | "asking" | "speaking" | "muted" | "problem";
-type Step = { tool: "search" | "pictures" | "read" | "weather" | "open" | "find" | "sound" | "screen" | "look" | "think" | "file" | "wait" | "calendar" | "offline"; about: string };
+type Step = { tool: "search" | "pictures" | "read" | "weather" | "open" | "find" | "sound" | "screen" | "look" | "think" | "file" | "wait" | "calendar" | "offline" | "money" | "service"; about: string };
 export type Question = { title: string; detail: string; note: string; yes: string };
 export type Deed = { at: number; what: string; outcome: string };
 
-const pages = ["chat", "keys", "local", "activity", "memory", "reminders", "voice", "folders", "skills", "about", "welcome", "settings", "calendar"] as const;
+const pages = ["chat", "keys", "local", "activity", "memory", "reminders", "voice", "folders", "skills", "about", "welcome", "settings", "calendar", "notes", "plugins", "connectors"] as const;
 export type Page = (typeof pages)[number];
 
 type Show =
@@ -68,6 +80,7 @@ type Show =
   | { kind: "instead"; text: string }
   | { kind: "status"; look: Look; text: string }
   | { kind: "noted" }
+  | { kind: "choices"; choices: Choices }
   | { kind: "page"; page: Page };
 
 export const eden = $state({
@@ -269,9 +282,28 @@ function receive(show: Show) {
     case "noted":
       eden.noted++;
       break;
+    case "choices":
+      eden.choices = show.choices;
+      break;
     case "page":
       eden.view = show.page;
       break;
+  }
+}
+
+/** Is this plugin switched on? */
+export const on = (plugin: string) => !eden.choices?.plugins_off.includes(plugin);
+
+/** Changes some of the choices, and saves them. */
+export async function choose(change: Partial<Choices>) {
+  if (!eden.choices) return;
+  const before = $state.snapshot(eden.choices);
+  eden.choices = { ...before, ...change };
+  try {
+    eden.choices = await invoke<Choices>("choose", { choices: { ...before, ...change } });
+  } catch (why) {
+    eden.choices = before;
+    throw why;
   }
 }
 

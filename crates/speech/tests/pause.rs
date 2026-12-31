@@ -5,6 +5,7 @@ use eden_listen::capture::{Capture, Progress, Trigger};
 use eden_speech::engine::Ears;
 use sherpa_onnx::{LinearResampler, Wave};
 use std::path::PathBuf;
+use std::time::Duration;
 
 #[test]
 fn a_pause_before_the_request_does_not_lose_it() {
@@ -30,7 +31,8 @@ fn a_pause_before_the_request_does_not_lose_it() {
         let audio = LinearResampler::create(16_000, 48_000)
             .unwrap()
             .resample(&audio, true);
-        let mut capture = Capture::new(&models, 48_000, Trigger::WakeWord).unwrap();
+        let mut capture =
+            Capture::new(&models, 48_000, Trigger::WakeWord, Duration::from_secs(10)).unwrap();
         assert!(audio
             .chunks(4800)
             .any(|b| capture.feed(b) == Progress::Finished));

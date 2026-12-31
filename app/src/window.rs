@@ -3,12 +3,18 @@
 
 use crate::backup::{self, Count};
 use crate::calendar::Listed as ListedCalendar;
+use crate::claude;
 use crate::clock::{self, Local};
+use crate::connectors::{self, Overview};
 use crate::conversation::{Input, Show, Written};
 use crate::dialog;
+use crate::events::Entry;
+use crate::focus::{self, Plan, Running};
 use crate::ical::Event;
 use crate::models::{self, Installer};
 use crate::notebook::{Memory, Reminder, Repeat};
+use crate::notes::Note;
+use crate::plugins::Plugin;
 use crate::services;
 use crate::settings::Choices;
 use crate::shelf::Listed;
@@ -145,7 +151,7 @@ const LARGEST_PICTURE: usize = 4 << 20;
 #[tauri::command(async)]
 pub fn send(eden: State<Eden>, mut request: Written) -> Result<(), String> {
     request.text = request.text.trim().chars().take(20_000).collect();
-    if request.text.is_empty() && request.pictures.is_empty() {
+    if request.text.is_empty() && request.pictures.is_empty() && request.files.is_empty() {
         return Ok(());
     }
     let whole = request.pictures.iter().all(|p| {
@@ -158,6 +164,24 @@ pub fn send(eden: State<Eden>, mut request: Written) -> Result<(), String> {
     }
     tell(&eden, Input::Typed(request));
     Ok(())
+}
+
+/// Keeps a copy of a file for the next message. Its name is in the header
+/// "name", written like in a web address.
+#[tauri::command(async)]
+pub fn attach(eden: State<Eden>, request: tauri::ipc::Request) -> Result<String, String> {
+    let name = request.headers().get("name").and_then(|n| n.to_str().ok());
+    let name = eden_web::decode(name.unwrap_or_default()).unwrap_or_default();
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("the file did not arrive".into());
+    };
+    eden.attached.add(&name, bytes).map_err(|e| e.to_string())
+}
+
+/// Forgets that copy again.
+#[tauri::command(async)]
+pub fn unattach(eden: State<Eden>, name: String) {
+    eden.attached.drop_new(&name);
 }
 
 /// The names of the added folders, and where they are.
@@ -566,13 +590,169 @@ pub fn remove_calendar(eden: State<Eden>, slot: usize) -> Result<(), String> {
     eden.calendars.remove(slot)
 }
 
-/// The appointments of the next seven days.
+/// The appointments of so many days, from this date on.
 #[tauri::command(async)]
-pub fn agenda(eden: State<Eden>) -> Vec<Event> {
-    let now = clock::now();
-    let end = Local::of(now).and_then(|day| day.at(0, 7).moment());
-    let end = end.unwrap_or(now + 7 * clock::DAY);
-    eden.calendars.between(&eden.web, now, end).0
+pub fn events(eden: State<Eden>, from: String, days: i64) -> Result<Vec<Event>, String> {
+    let first = Local::parse(&format!("{from} 00:00")).ok_or("this is not a date")?;
+    let end = first.at(0, days.clamp(1, 400)).moment();
+    let (from, to) = first.moment().zip(end).ok_or("this is not a date")?;
+    Ok(eden
+        .calendars
+        .between(&eden.web, &eden.notebook, from, to)
+        .0)
+}
+
+/// An event of the user's own calendar, as it can be changed.
+#[tauri::command(async)]
+pub fn event(eden: State<Eden>, id: i64) -> Result<Option<Entry>, String> {
+    eden.notebook.event(id).map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+pub fn save_event(eden: State<Eden>, event: Entry) -> Result<Entry, String> {
+    eden.notebook.save_event(event).map_err(|e| e.to_string())
+}
+
+/// `only` is the moment at which the one time begins that should not take place.
+#[tauri::command(async)]
+pub fn remove_event(eden: State<Eden>, id: i64, only: Option<i64>) -> Result<(), String> {
+    let gone = eden.notebook.remove_event(id, only);
+    gone.map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// Saves the user's own calendar as a file. Returns where, or `None` if the
+/// user cancels.
+#[tauri::command(async)]
+pub fn export_calendar(eden: State<Eden>, window: WebviewWindow) -> Result<Option<String>, String> {
+    let run = || {
+        let Some(path) = dialog::save_calendar(window.hwnd()?.0 as isize)? else {
+            return Ok(None);
+        };
+        std::fs::write(&path, eden.notebook.calendar_file()?)?;
+        Ok(Some(path.display().to_string()))
+    };
+    run().map_err(|e: anyhow::Error| e.to_string())
+}
+
+#[tauri::command(async)]
+pub fn connectors(eden: State<Eden>) -> Overview {
+    eden.connectors.overview()
+}
+
+fn open_page(url: &str) {
+    if let Err(error) = open_in_browser(url) {
+        crate::log(&format!("problem: a page was not opened: {error}"));
+    }
+}
+
+/// Returns after the user has signed in.
+#[tauri::command(async)]
+pub fn connect_service(eden: State<Eden>, id: String, token: String) -> Result<(), String> {
+    eden.connectors.connect(&id, &token, &open_page)
+}
+
+/// `place` is an address, or a command.
+#[tauri::command(async)]
+pub fn add_service(eden: State<Eden>, name: String, place: String) -> Result<(), String> {
+    eden.connectors.add(&name, &place, &open_page)
+}
+
+/// What the user has to do now, while a service is being connected.
+#[tauri::command(async)]
+pub fn connecting(eden: State<Eden>) -> String {
+    eden.connectors.telling()
+}
+
+#[tauri::command(async)]
+pub fn stop_connecting(eden: State<Eden>) {
+    eden.connectors.stop();
+}
+
+#[tauri::command(async)]
+pub fn disconnect_service(eden: State<Eden>, id: String) -> Result<(), String> {
+    eden.connectors.disconnect(&id)
+}
+
+#[tauri::command(async)]
+pub fn switch_service(eden: State<Eden>, id: String, on: bool) -> Result<(), String> {
+    eden.connectors.switch(&id, on)
+}
+
+#[tauri::command(async)]
+pub fn save_google(id: String, secret: String) -> Result<(), String> {
+    connectors::save_google(&id, &secret)
+}
+
+#[tauri::command(async)]
+pub fn forget_google() -> Result<(), String> {
+    connectors::forget_google()
+}
+
+#[tauri::command(async)]
+pub fn open_service_page(id: String) -> Result<(), String> {
+    open_in_browser(connectors::page_of(&id).ok_or("there is no page")?)
+}
+
+#[tauri::command(async)]
+pub fn claude_command() -> Result<String, String> {
+    let eden = std::env::current_exe().map_err(|e| e.to_string())?;
+    Ok(claude::command(&eden))
+}
+
+/// Opens the extension for the Claude app, which then asks the user.
+#[tauri::command(async)]
+pub fn add_to_claude() -> Result<(), String> {
+    let run = || {
+        let eden = std::env::current_exe()?;
+        let path = claude::extension(&eden, &crate::settings::data_dir()?)?;
+        eden_hands::open(&path.display().to_string())
+    };
+    run().map_err(|e: anyhow::Error| e.to_string())
+}
+
+#[tauri::command]
+pub fn plugins() -> Vec<Plugin> {
+    crate::plugins::ALL.to_vec()
+}
+
+#[tauri::command(async)]
+pub fn notes(eden: State<Eden>) -> Result<Vec<Note>, String> {
+    eden.notebook.notes().map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+pub fn save_note(eden: State<Eden>, id: i64, title: String, text: String) -> Result<Note, String> {
+    let saved = eden.notebook.save_note(id, &title, &text);
+    saved.map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+pub fn remove_note(eden: State<Eden>, id: i64) -> Result<(), String> {
+    eden.notebook.remove_note(id).map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+pub fn focus(eden: State<Eden>) -> Option<Running> {
+    focus::running(&eden.notebook)
+}
+
+#[tauri::command(async)]
+pub fn start_focus(eden: State<Eden>, minutes: i64, pause: i64, rounds: i64) -> Result<(), String> {
+    let plan = Plan {
+        minutes,
+        pause,
+        rounds,
+    };
+    focus::start(&eden.notebook, plan).map_err(|e| e.to_string())?;
+    tell(&eden, Input::Reminders);
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub fn stop_focus(eden: State<Eden>) -> Result<(), String> {
+    focus::stop(&eden.notebook).map_err(|e| e.to_string())?;
+    tell(&eden, Input::Reminders);
+    Ok(())
 }
 
 /// What is known about newer versions, or what GitHub says if `look` is set.

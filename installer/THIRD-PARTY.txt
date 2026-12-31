@@ -17,6 +17,7 @@ Window              Tauri and Svelte    MIT License
 Logos of services   Lobe Icons          MIT License, Copyright (c) 2023 LobeHub,
                                         github.com/lobehub/lobe-icons. The logos belong
                                         to the companies they stand for
+                    Simple Icons        CC0 1.0, simpleicons.org
 
 Because of the pronunciation code, a copy of Eden that is given to others has to
 follow the GPL, version 3 or later, which includes offering its source code.

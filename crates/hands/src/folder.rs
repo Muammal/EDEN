@@ -1,7 +1,7 @@
 //! Reading and changing files in the folders that the user has added. Nothing
 //! outside of them can be reached, neither with ".." nor through a link.
 
-use crate::{files, words, Com};
+use crate::{files, table, words, Com};
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::VecDeque;
 use std::io::Read;
@@ -35,6 +35,10 @@ const CODE: [&str; 38] = [
     "ts", "tsx", "jsx", "svelte", "vue", "py", "ipynb", "rs", "go", "java", "kt", "swift", "c",
     "h", "cpp", "hpp", "cs", "rb", "php", "sql", "r", "m", "lua", "dart", "log",
 ];
+/// Documents that can be read, but not written.
+const DOCUMENTS: [&str; 6] = ["pdf", "docx", "pptx", "xlsx", "xlsm", "odt"];
+/// Larger ones are not searched, because reading them takes too long.
+const LARGEST_SEARCHED: u64 = 12 << 20;
 /// Files that hold keys or passwords.
 const SECRET: [&str; 11] = [
     "pem", "key", "pfx", "p12", "ppk", "kdbx", "kdb", "jks", "keystore", "asc", "gpg",
@@ -196,6 +200,7 @@ fn text_of(path: &Path) -> Result<String> {
     ensure!(!plain, "the file is not readable as text");
     let text = match known.as_str() {
         "docx" | "pptx" | "odt" => zipped(path)?,
+        "xlsx" | "xlsm" => table::read(std::fs::File::open(path)?, MOST_CHARS)?,
         _ => document(path).unwrap_or_default(),
     };
     ensure!(
@@ -359,14 +364,15 @@ unsafe fn reader_from_stream(path: &Path, name: &str) -> Result<IFilter> {
     Ok(reader.cast()?)
 }
 
-/// Lines in text files that contain all the words, and files named like that.
+/// Lines in files that contain all the words, and files named like that. Text
+/// files come first, because documents take longer to read.
 pub fn search(places: &[Place], wanted: &str, limit: usize, time: Duration) -> Vec<String> {
     let wanted = words(wanted);
     if wanted.is_empty() {
         return Vec::new();
     }
     let started = Instant::now();
-    let (mut names, mut lines) = (Vec::new(), Vec::new());
+    let (mut names, mut lines, mut documents) = (Vec::new(), Vec::new(), Vec::new());
     let mut queue: VecDeque<(String, PathBuf)> = places
         .iter()
         .map(|p| (p.name.clone(), p.path.clone()))
@@ -398,6 +404,12 @@ pub fn search(places: &[Place], wanted: &str, limit: usize, time: Duration) -> V
             let known = ending(&path);
             let plain = NOTES.contains(&known.as_str()) || CODE.contains(&known.as_str());
             let small = entry.metadata().is_ok_and(|m| m.len() <= LARGEST_TEXT);
+            if DOCUMENTS.contains(&known.as_str())
+                && entry.metadata().is_ok_and(|m| m.len() <= LARGEST_SEARCHED)
+            {
+                documents.push((shown, path));
+                continue;
+            }
             if !plain || !small {
                 continue;
             }
@@ -414,9 +426,36 @@ pub fn search(places: &[Place], wanted: &str, limit: usize, time: Duration) -> V
             }
         }
     }
+    for (shown, path) in documents {
+        if started.elapsed() > time || lines.len() >= limit {
+            break;
+        }
+        // One broken document must not end the search.
+        let text = text_of(&path).unwrap_or_default();
+        let fits = |line: &&str| {
+            let lower = line.to_lowercase();
+            wanted.iter().all(|w| lower.contains(w.as_str()))
+        };
+        for line in text.lines().filter(fits).take(3) {
+            lines.push(format!("{shown}: {}", around(line, &wanted[0])));
+        }
+    }
+    lines.truncate(limit);
     names.extend(lines);
     names.truncate(limit);
     names
+}
+
+/// A paragraph can be long, so this keeps only what is around the word.
+fn around(line: &str, word: &str) -> String {
+    let line = line.trim();
+    let at = line.to_lowercase().find(word).unwrap_or_default();
+    // Capitals can have another length, so this is only about there.
+    let skip = line.char_indices().take_while(|(i, _)| *i < at).count();
+    line.chars()
+        .skip(skip.saturating_sub(60))
+        .take(160)
+        .collect()
 }
 
 /// A change that has been checked and only waits for the user's approval.
@@ -592,6 +631,9 @@ mod tests {
         let found = search(&places, "cats", 9, time);
         assert_eq!(found, ["Uni/notes/a.md, line 2: Two cats"]);
         assert_eq!(search(&places, "notes", 9, time), ["Uni/notes"]);
+        let long = format!("{}a lonely Whale{}", "x ".repeat(200), " y".repeat(200));
+        let shown = around(&long, "whale");
+        assert!(shown.contains("lonely Whale") && shown.chars().count() == 160);
     }
 
     #[test]

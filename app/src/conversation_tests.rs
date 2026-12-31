@@ -78,6 +78,10 @@ impl World for Stage {
     fn brief(&self, text: &str) {
         self.note(format!("brief {text}"));
     }
+    fn keep(&self, choices: &Choices) -> anyhow::Result<()> {
+        self.note(format!("keep {:?}", choices.plugins_off));
+        Ok(())
+    }
     fn listener(&self, command: Command) {
         self.note(match command {
             Command::Expect(trigger, _) => format!("expect {trigger:?}"),
@@ -126,8 +130,10 @@ fn setup() -> (Conversation<Stage>, Stage, Receiver<Input>) {
         controller: None,
         direct: DIRECT,
         calendars: Arc::default(),
+        connectors: Arc::new(crate::connectors::Connectors::empty()),
         shelf: Arc::new(Shelf::in_memory()),
         replaced: Default::default(),
+        attached: Default::default(),
     };
     (
         Conversation::new(
@@ -423,6 +429,9 @@ fn live() {
         }
         fn remind(&self, _: i64, _: &str, _: &str) {}
         fn brief(&self, _: &str) {}
+        fn keep(&self, _: &Choices) -> anyhow::Result<()> {
+            Ok(())
+        }
         fn listener(&self, _: Command) {}
         fn log(&self, text: &str) {
             println!("{:7.2} s   log: {text}", self.0.elapsed().as_secs_f32());
@@ -472,8 +481,10 @@ fn live() {
         controller: None,
         direct: DIRECT,
         calendars: Arc::default(),
+        connectors: Arc::new(crate::connectors::Connectors::empty()),
         shelf: Arc::new(Shelf::in_memory()),
         replaced: Default::default(),
+        attached: Default::default(),
     };
     let tx = start(
         Live(Instant::now(), looks),
@@ -670,14 +681,15 @@ fn the_model_is_told_what_to_remember() {
         apps: true,
         sees: false,
         seeing: false,
-        calendar: false,
         selected: None,
         mode: Mode::Auto,
         skill: None,
         skills: &[],
         places: &[],
         chosen_place: false,
+        attached: &[],
         memories: &book.memories().unwrap(),
+        services: &[],
         rang: &[],
     });
     assert!(text.contains("asked you to remember:\n[1] Likes tea\n"));
@@ -802,6 +814,54 @@ fn allow_and_the_number_counts_as_a_click() {
     c.handle(Input::Ear(Event::Listening(Trigger::Answer)));
     c.handle(Input::Ear(Event::Heard(Trigger::Answer, vec![0.0; 10])));
     assert!(stage.take().is_empty());
+}
+
+#[test]
+fn plugins_can_be_switched_by_voice() {
+    let (mut c, stage, _rx) = setup();
+    c.handle(typed("Turn off the sound plugin."));
+    let done = stage.take();
+    assert!(done.contains(&"keep [\"sound\"]".to_owned()), "{done:?}");
+    assert!(!c.config.choices.on("sound"));
+    // "Louder" now goes to the model, which knows what is off.
+    c.handle(typed("Louder"));
+    assert!(stage.take().contains(&"notice true".to_owned()));
+}
+
+#[test]
+fn files_go_into_the_chat() {
+    let (mut c, stage, _rx) = setup();
+    let root = std::env::temp_dir().join(format!("eden-files-{}", std::process::id()));
+    c.config.attached = Attached(root.clone());
+    let name = c
+        .config
+        .attached
+        .add("rent.txt", b"The rent is 700.")
+        .unwrap();
+    c.handle(Input::Typed(Written {
+        files: vec![name],
+        ..Default::default()
+    }));
+    let shown = "request What is this about?\n\nAttached: rent.txt".to_owned();
+    assert!(stage.take().contains(&shown));
+    let place = c.config.attached.place(c.chat).unwrap();
+    assert!(folder::read(&[place], "Attached/rent.txt").is_ok());
+    c.handle(Input::Deleted(c.chat.unwrap()));
+    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1, "only \"new\"");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_question_that_nobody_answers_closes_the_microphone_and_stays() {
+    let (mut c, stage, _rx) = setup();
+    let (answered, number) = asking_by_voice(&mut c, &stage);
+    c.handle(Input::Ear(Event::NoReply));
+    c.on_time();
+    assert!(stage.take().is_empty(), "the microphone stays closed");
+    assert!(c.pending.is_some());
+    // Calling Eden still answers it.
+    hear(&mut c, Trigger::WakeWord, &format!("Allow {number}."));
+    assert_eq!(answered.try_recv(), Ok(true));
 }
 
 #[test]
@@ -1076,14 +1136,15 @@ fn the_beginning_of_the_instructions_stays_the_same() {
             apps: false,
             sees: true,
             seeing: false,
-            calendar: false,
             selected: None,
             mode,
             skill: None,
             skills: &[],
             places: &["Uni".into()],
             chosen_place: false,
+            attached: &[],
             memories: &[],
+            services: &[],
             rang: &[],
         })
     };
@@ -1135,14 +1196,15 @@ fn the_model_knows_the_user_and_the_chosen_folder() {
             apps: false,
             sees: true,
             seeing: false,
-            calendar: false,
             selected: None,
             mode: Mode::Auto,
             skill: None,
             skills: &[],
             places: &["Uni".into()],
             chosen_place,
+            attached: &[],
             memories: &[],
+            services: &[],
             rang: &[],
         })
     };
@@ -1294,27 +1356,30 @@ fn a_briefing_comes_once_a_day_at_its_time() {
 #[test]
 fn the_model_knows_about_a_selection_and_the_calendar() {
     let about = |calendar, selected| {
+        let mut who = choices();
+        who.switch("calendar", calendar);
         instructions(&Briefing {
             now: "Monday",
-            who: &choices(),
+            who: &who,
             typed: true,
             may_ignore: false,
             apps: false,
             sees: false,
             seeing: false,
-            calendar,
             selected,
             mode: Mode::Auto,
             skill: None,
             skills: &[],
             places: &[],
             chosen_place: false,
+            attached: &[],
             memories: &[],
+            services: &[],
             rang: &[],
         })
     };
     let text = about(true, Some("Word"));
-    assert!(text.contains("selected text in Word") && text.contains("look_at_calendar"));
+    assert!(text.contains("selected text in Word") && text.contains("save_event"));
     let text = about(false, None);
-    assert!(!text.contains("<<<") && text.contains("on the page Calendar"));
+    assert!(!text.contains("<<<") && text.contains("switched off these plugins: Calendar."));
 }

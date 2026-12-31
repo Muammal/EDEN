@@ -11,6 +11,7 @@ pub mod picture;
 pub mod selected;
 pub mod sound;
 pub mod spot;
+mod table;
 pub mod windows_open;
 
 use anyhow::{bail, Result};

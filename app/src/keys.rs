@@ -2,17 +2,19 @@
 //! Credential Manager, never in a file or the log.
 
 use crate::services::{self, service};
+use base64::Engine;
 use tauri::AppHandle;
 use windows::core::{HSTRING, PWSTR};
 use windows::Win32::Foundation::ERROR_NOT_FOUND;
 use windows::Win32::Security::Credentials::{
-    CredDeleteW, CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_PERSIST_LOCAL_MACHINE,
-    CRED_TYPE_GENERIC,
+    CredDeleteW, CredEnumerateW, CredFree, CredReadW, CredWriteW, CREDENTIALW,
+    CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC,
 };
 
 fn target(id: &str) -> HSTRING {
     // With another data folder, for trying things out, Eden is another Eden.
     match std::env::var_os("EDEN_DATA") {
+        _ if cfg!(test) => HSTRING::from(format!("Eden test/{id}")),
         Some(_) => HSTRING::from(format!("Eden with other data/{id}")),
         None => HSTRING::from(format!("Eden/{id}")),
     }
@@ -59,6 +61,78 @@ pub fn delete(id: &str) -> windows::core::Result<()> {
         Err(e) if e.code() == ERROR_NOT_FOUND.to_hresult() => Ok(()),
         other => other,
     }
+}
+
+/// Deletes every key and sign-in that Eden has saved. The uninstaller asks for
+/// this when nothing of Eden shall stay.
+pub fn forget_all() -> windows::core::Result<()> {
+    let (mut count, mut found) = (0, std::ptr::null_mut());
+    // SAFETY: on success Windows returns this many credentials with their names,
+    // which are copied before all of it is freed.
+    let names: Vec<HSTRING> = unsafe {
+        match CredEnumerateW(&target("*"), None, &mut count, &mut found) {
+            Err(e) if e.code() == ERROR_NOT_FOUND.to_hresult() => return Ok(()),
+            other => other?,
+        }
+        let all = std::slice::from_raw_parts(found, count as usize);
+        let names = all.iter().map(|c| (**c).TargetName.to_hstring());
+        let names = names.collect();
+        CredFree(found.cast());
+        names
+    };
+    for name in names {
+        // SAFETY: the name is a valid string for the duration of the call.
+        unsafe { CredDeleteW(&name, CRED_TYPE_GENERIC, None)? };
+    }
+    Ok(())
+}
+
+/// Windows keeps at most 2560 bytes under one name.
+const PART: usize = 2400;
+
+fn part(id: &str, number: usize) -> String {
+    match number {
+        0 => id.to_owned(),
+        number => format!("{id}-{number}"),
+    }
+}
+
+/// Like `write`, for what can be longer. The first part says how many there are.
+pub fn write_long(id: &str, text: &str) -> windows::core::Result<()> {
+    let text = base64::engine::general_purpose::STANDARD_NO_PAD.encode(text);
+    let parts: Vec<_> = text.as_bytes().chunks(PART).collect();
+    delete_long(id)?;
+    // The first one comes last, so that nothing unfinished is ever read.
+    for (number, bytes) in parts.iter().enumerate().rev() {
+        let bytes = std::str::from_utf8(bytes).unwrap_or_default();
+        write(
+            &part(id, number),
+            &match number {
+                0 => format!("{}:{bytes}", parts.len()),
+                _ => bytes.to_owned(),
+            },
+        )?;
+    }
+    Ok(())
+}
+
+pub fn read_long(id: &str) -> Option<String> {
+    let first = read(id)?;
+    let (count, first) = first.split_once(':')?;
+    let mut text = first.to_owned();
+    for number in 1..count.parse().ok()? {
+        text += &read(&part(id, number))?;
+    }
+    let bytes = base64::engine::general_purpose::STANDARD_NO_PAD.decode(text);
+    String::from_utf8(bytes.ok()?).ok()
+}
+
+pub fn delete_long(id: &str) -> windows::core::Result<()> {
+    let count = read(id).and_then(|first| first.split_once(':')?.0.parse().ok());
+    for number in 0..count.unwrap_or(1) {
+        delete(&part(id, number))?;
+    }
+    Ok(())
 }
 
 /// Checks a key with its service and saves it. Returns what to tell the user.

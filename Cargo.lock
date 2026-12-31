@@ -1051,6 +1051,7 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "eden-brain",
+ "eden-connect",
  "eden-hands",
  "eden-listen",
  "eden-speech",
@@ -1064,6 +1065,7 @@ dependencies = [
  "tauri-plugin-single-instance",
  "toml 0.9.12+spec-1.1.0",
  "windows 0.61.3",
+ "zip",
 ]
 
 [[package]]
@@ -1073,6 +1075,18 @@ dependencies = [
  "serde",
  "serde_json",
  "ureq 3.6.1",
+]
+
+[[package]]
+name = "eden-connect"
+version = "1.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "eden-hands",
+ "serde",
+ "serde_json",
+ "ureq 3.6.1",
+ "windows 0.61.3",
 ]
 
 [[package]]

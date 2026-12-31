@@ -4,6 +4,7 @@
   import Activity from "./Activity.svelte";
   import Calendar from "./Calendar.svelte";
   import Composer from "./Composer.svelte";
+  import Connectors from "./Connectors.svelte";
   import { connect, eden, openLink, sunState } from "./eden.svelte";
   import Folders from "./Folders.svelte";
   import Island from "./Island.svelte";
@@ -11,6 +12,8 @@
   import Local from "./Local.svelte";
   import Memory from "./Memory.svelte";
   import Message from "./Message.svelte";
+  import Notes from "./Notes.svelte";
+  import Plugins from "./Plugins.svelte";
   import Reminders from "./Reminders.svelte";
   import Settings from "./Settings.svelte";
   import SettingsTabs, { settings } from "./SettingsTabs.svelte";
@@ -100,6 +103,12 @@
       <Calendar />
     {:else if eden.view === "reminders"}
       <Reminders />
+    {:else if eden.view === "notes"}
+      <Notes />
+    {:else if eden.view === "plugins"}
+      <Plugins />
+    {:else if eden.view === "connectors"}
+      <Connectors />
     {:else if empty}
       <div class="home">
         <div class="sky"><Sun state={sunState()} level={eden.level} rises /></div>

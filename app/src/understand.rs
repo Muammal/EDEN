@@ -2,6 +2,7 @@
 //! its question, and short commands. Only whole sentences count, so a command in
 //! the middle of a request is left to the model.
 
+use crate::plugins;
 use eden_hands::sound::Media;
 
 /// Lower case, without punctuation, Eden's name and "please".
@@ -14,21 +15,102 @@ fn plain(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// Does the user want Eden to stop talking and listening? "Stop the music" is
+/// about something else.
 pub fn means_stop(text: &str) -> bool {
-    matches!(
-        plain(text).join(" ").as_str(),
-        "stop"
-            | "stop it"
-            | "stop talking"
-            | "be quiet"
-            | "quiet"
-            | "never mind"
-            | "nevermind"
-            | "cancel"
-            | "that's all"
-            | "that is all"
-            | "shut up"
-    )
+    let words = plain(text);
+    let mut words: Vec<_> = words.iter().map(String::as_str).collect();
+    let filler = |w: &str| {
+        matches!(
+            w,
+            "ok" | "okay" | "alright" | "well" | "so" | "and" | "no" | "now" | "just" | "thanks"
+        )
+    };
+    while words.len() > 1 && filler(words[0]) {
+        words.remove(0);
+    }
+    while words.len() > 1 && filler(words[words.len() - 1]) {
+        words.pop();
+    }
+    if let ["you", "can" | "may" | "should", rest @ ..] | ["can" | "could", "you", rest @ ..] =
+        words.as_slice()
+    {
+        words = rest.to_vec();
+    }
+    let own = |w: &&str| {
+        matches!(
+            *w,
+            "it" | "that"
+                | "this"
+                | "there"
+                | "all"
+                | "everything"
+                | "the"
+                | "your"
+                | "to"
+                | "me"
+                | "and"
+                | "or"
+                | "now"
+                | "stop"
+                | "listening"
+                | "hearing"
+                | "talking"
+                | "speaking"
+                | "answering"
+                | "reading"
+                | "recording"
+                | "recordings"
+                | "memo"
+                | "memos"
+                | "voice"
+                | "voices"
+                | "audio"
+                | "microphone"
+                | "mic"
+                | "conversation"
+        )
+    };
+    match words.as_slice() {
+        ["stop", rest @ ..] => rest.iter().all(own),
+        ["end" | "finish", rest @ ..] => {
+            rest.iter().all(own)
+                && rest
+                    .iter()
+                    .any(|w| matches!(*w, "conversation" | "recording"))
+        }
+        ["don't" | "quit", "listen" | "listening" | "talking" | "talk", rest @ ..] => {
+            rest.iter().all(own)
+        }
+        words => matches!(
+            words.join(" ").as_str(),
+            "be quiet"
+                | "quiet"
+                | "silence"
+                | "never mind"
+                | "nevermind"
+                | "forget it"
+                | "cancel"
+                | "that's all"
+                | "that is all"
+                | "that's it"
+                | "that's enough"
+                | "that is enough"
+                | "enough"
+                | "shut up"
+                | "go to sleep"
+                | "goodbye"
+                | "bye"
+                | "bye bye"
+                | "thanks"
+                | "thank you"
+                | "thank you that's all"
+                | "thank you very much"
+                | "thanks a lot"
+                | "i'm done"
+                | "we're done"
+        ),
+    }
 }
 
 const TENS: [&str; 10] = [
@@ -100,7 +182,9 @@ pub enum Answer {
 pub fn answer(text: &str) -> Answer {
     let words = plain(text);
     let words: Vec<_> = words.iter().map(String::as_str).collect();
-    if means_stop(text)
+    // "Okay, thanks" ends a conversation, but it is no answer.
+    let thanks = words.iter().any(|w| matches!(*w, "thanks" | "thank"));
+    if (means_stop(text) && !thanks)
         || matches!(
             words.join(" ").as_str(),
             "no" | "nope"
@@ -161,6 +245,10 @@ pub enum Quick {
     Show(String),
     /// Tell the user what the day brings.
     Briefing,
+    /// Switches the plugin with this id on or off.
+    Plugin(&'static str, bool),
+    /// Starts or stops the focus timer.
+    Focus(bool),
 }
 
 impl Quick {
@@ -185,8 +273,25 @@ impl Quick {
             Self::Media(Media::PlayPause) => "Press play/pause".into(),
             Self::Media(Media::Next) => "Skip to the next track".into(),
             Self::Media(Media::Previous) => "Go back a track".into(),
+            Self::Focus(true) => "Start a timer".into(),
+            Self::Focus(false) => "Stop a timer".into(),
+            Self::Plugin(id, on) => format!(
+                "Switch {} the plugin {}",
+                if *on { "on" } else { "off" },
+                plugins::get(id).map_or("", |p| p.name)
+            ),
             Self::Show(_) | Self::Briefing => return None,
         })
+    }
+
+    /// The plugin that must be on for it, or empty.
+    pub fn plugin(&self) -> &'static str {
+        match self {
+            Self::Louder(_) | Self::Volume(_) | Self::Mute(_) | Self::Media(_) => "sound",
+            Self::Show(_) => "screen",
+            Self::Focus(_) => "focus",
+            _ => "",
+        }
     }
 }
 
@@ -201,6 +306,9 @@ pub fn quick(text: &str) -> Option<Quick> {
     }
     if let Some(name) = asks_where(&words) {
         return Some(Quick::Show(name));
+    }
+    if let Some((plugin, on)) = switches(&words) {
+        return Some(Quick::Plugin(plugin, on));
     }
     let volume = match words.as_slice() {
         ["set" | "turn" | "put", "the", "volume", "to" | "at", rest @ ..]
@@ -288,6 +396,20 @@ pub fn quick(text: &str) -> Option<Quick> {
         | "what's on my calendar today"
         | "what is on my calendar today"
         | "what's in my calendar today" => Quick::Briefing,
+        "start a focus timer"
+        | "start the focus timer"
+        | "start focus timer"
+        | "start a focus session"
+        | "start a pomodoro"
+        | "start a pomodoro timer"
+        | "focus timer" => Quick::Focus(true),
+        "stop the focus timer"
+        | "stop focus timer"
+        | "cancel the focus timer"
+        | "end the focus timer"
+        | "stop the focus session"
+        | "end the focus session"
+        | "stop the pomodoro" => Quick::Focus(false),
         "louder" | "volume up" | "turn it up" | "turn up the volume" | "turn the volume up" => {
             Quick::Louder(louder)
         }
@@ -300,8 +422,9 @@ pub fn quick(text: &str) -> Option<Quick> {
         "unmute" | "unmute the sound" | "unmute the volume" | "unmute the computer" => {
             Quick::Mute(false)
         }
-        "pause" | "pause the music" | "pause the video" | "pause the song" | "play the music"
-        | "resume" | "resume the music" | "resume the video" => Quick::Media(Media::PlayPause),
+        "pause" | "pause the music" | "pause the video" | "pause the song" | "stop the music"
+        | "stop the video" | "stop the song" | "stop playing" | "play the music" | "resume"
+        | "resume the music" | "resume the video" => Quick::Media(Media::PlayPause),
         "next song" | "next track" | "skip this song" | "skip this track" | "skip the song"
         | "play the next song" => Quick::Media(Media::Next),
         "previous song" | "previous track" | "last song" | "play the previous song" => {
@@ -309,6 +432,30 @@ pub fn quick(text: &str) -> Option<Quick> {
         }
         _ => return None,
     })
+}
+
+/// "Turn off the calendar plugin". The word "plugin" has to be there, because
+/// "turn off the sound" means something else.
+fn switches(words: &[&str]) -> Option<(&'static str, bool)> {
+    let words = words.join(" ").replace("plug in", "plugin");
+    let words: Vec<_> = words
+        .split(' ')
+        .filter(|w| !matches!(*w, "the" | "my" | "your"))
+        .collect();
+    let (on, rest) = match words.as_slice() {
+        ["turn" | "switch", "on", rest @ ..] | ["enable" | "activate", rest @ ..] => (true, rest),
+        ["turn" | "switch", "off", rest @ ..] | ["disable" | "deactivate", rest @ ..] => {
+            (false, rest)
+        }
+        ["turn" | "switch", rest @ .., "on"] => (true, rest),
+        ["turn" | "switch", rest @ .., "off"] => (false, rest),
+        _ => return None,
+    };
+    let name = match rest {
+        [name @ .., "plugin" | "plugins"] | ["plugin", name @ ..] => name.join(" "),
+        _ => return None,
+    };
+    Some((plugins::named(&name)?.id, on))
 }
 
 /// "Where is the export button?" asks about the screen, while "Where is Paris?"
@@ -548,15 +695,62 @@ mod tests {
     }
 
     #[test]
+    fn switches_plugins_only_if_they_are_called_that() {
+        for (text, expected) in [
+            ("Turn off the calendar plugin.", Some(("calendar", false))),
+            (
+                "Hey Eden, switch the web search plug-in on.",
+                Some(("web", true)),
+            ),
+            ("Enable the currency plugin", Some(("money", true))),
+            ("Disable plugin notes", Some(("notes", false))),
+            ("Turn off the sound", None),
+            ("Turn off the light plugin", None),
+            ("What is a plugin?", None),
+        ] {
+            let expected = expected.map(|(id, on)| Quick::Plugin(id, on));
+            assert_eq!(quick(text), expected, "{text}");
+        }
+        assert_eq!(quick("Start a focus timer."), Some(Quick::Focus(true)));
+        assert_eq!(
+            quick("Stop the music."),
+            Some(Quick::Media(Media::PlayPause))
+        );
+    }
+
+    #[test]
     fn recognises_stop() {
         for t in [
             "Stop.",
             "Hey Eden, stop!",
             "Never mind.",
             "That's all, please.",
+            "Stop listening.",
+            "Stop listening to me, please.",
+            "Okay Eden, stop the voice now.",
+            "Stop memos and voice.",
+            "Stop the memo.",
+            "You can stop listening.",
+            "Don't listen.",
+            "End the conversation.",
+            "No, that's enough.",
+            "Okay, thanks.",
+            "Goodbye, Eden.",
         ] {
             assert!(means_stop(t), "{t}");
         }
-        assert!(!means_stop("Stop the music in ten minutes."));
+        for t in [
+            "Stop the music in ten minutes.",
+            "Stop the timer.",
+            "Thanks, and what about tomorrow?",
+            "End the call.",
+            "How do I stop smoking?",
+            "Now",
+        ] {
+            assert!(!means_stop(t), "{t}");
+        }
+        assert_eq!(answer("Okay, thanks."), Answer::Other);
+        assert_eq!(answer("No, thanks."), Answer::No);
+        assert_eq!(answer("Stop listening."), Answer::No);
     }
 }

@@ -30,15 +30,21 @@ pub enum Repeat {
     Daily,
     Weekdays,
     Weekly,
+    Monthly,
+    Yearly,
 }
 
 impl Repeat {
+    pub const NAMES: [&str; 6] = ["never", "daily", "weekdays", "weekly", "monthly", "yearly"];
+
     pub fn parse(text: &str) -> Option<Self> {
         Some(match text {
             "" | "never" => Self::Never,
             "daily" => Self::Daily,
             "weekdays" => Self::Weekdays,
             "weekly" => Self::Weekly,
+            "monthly" => Self::Monthly,
+            "yearly" => Self::Yearly,
             _ => return None,
         })
     }
@@ -49,6 +55,8 @@ impl Repeat {
             Self::Daily => "daily",
             Self::Weekdays => "weekdays",
             Self::Weekly => "weekly",
+            Self::Monthly => "monthly",
+            Self::Yearly => "yearly",
         }
     }
 }
@@ -94,6 +102,29 @@ impl Notebook {
                  repeat TEXT NOT NULL,
                  minute INTEGER NOT NULL
              );
+             CREATE TABLE IF NOT EXISTS events (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 title TEXT NOT NULL,
+                 place TEXT NOT NULL,
+                 notes TEXT NOT NULL,
+                 start TEXT NOT NULL,
+                 last TEXT NOT NULL,
+                 all_day INTEGER NOT NULL,
+                 repeat TEXT NOT NULL,
+                 until TEXT NOT NULL,
+                 remind INTEGER,
+                 skip TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS told (
+                 event TEXT PRIMARY KEY,
+                 at INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS notes (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 title TEXT NOT NULL,
+                 text TEXT NOT NULL,
+                 changed INTEGER NOT NULL
+             );
              CREATE TABLE IF NOT EXISTS marks (
                  name TEXT PRIMARY KEY,
                  value TEXT NOT NULL
@@ -102,7 +133,7 @@ impl Notebook {
         Ok(Self(Mutex::new(db)))
     }
 
-    fn db(&self) -> MutexGuard<'_, Connection> {
+    pub fn db(&self) -> MutexGuard<'_, Connection> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -115,6 +146,16 @@ impl Notebook {
             [what, value],
         );
         changed.is_ok_and(|n| n > 0)
+    }
+
+    /// What was noted for `first_time`, or empty.
+    pub fn mark(&self, what: &str) -> String {
+        let found = self
+            .db()
+            .query_row("SELECT value FROM marks WHERE name = ?1", [what], |row| {
+                row.get(0)
+            });
+        found.unwrap_or_default()
     }
 
     /// Oldest first.
@@ -309,6 +350,12 @@ fn next(r: &Reminder, minute: i64, now: i64) -> Option<i64> {
         Repeat::Never => return None,
         Repeat::Daily | Repeat::Weekdays => 1,
         Repeat::Weekly => 7,
+        Repeat::Monthly | Repeat::Yearly => {
+            let step = if r.repeat == Repeat::Monthly { 1 } else { 12 };
+            return (1..200)
+                .filter_map(|n| first.at(minute, 0).months_later(n * step)?.moment())
+                .find(|due| *due > now);
+        }
     };
     (1..4000)
         .map(|n| first.at(minute, n * step))
@@ -404,6 +451,15 @@ mod tests {
         assert_eq!(
             after("2026-12-31 09:00", Repeat::Weekly, "2027-01-15 12:00"),
             "Thursday, 2027-01-21, 09:00"
+        );
+        assert_eq!(
+            after("2026-12-31 09:00", Repeat::Monthly, "2027-02-01 12:00"),
+            "Wednesday, 2027-03-31, 09:00",
+            "February has no 31st"
+        );
+        assert_eq!(
+            after("2026-12-31 09:00", Repeat::Yearly, "2027-02-01 12:00"),
+            "Friday, 2027-12-31, 09:00"
         );
         // Daylight saving begins and ends in between, wherever that is.
         assert_eq!(

@@ -1,19 +1,26 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod attached;
 mod backup;
 mod briefing;
 mod calendar;
 mod canvas;
+mod claude;
 mod clock;
+mod connectors;
 mod conversation;
 mod dialog;
 mod direct;
+mod events;
+mod focus;
 mod found;
 mod ical;
 mod island;
 mod keys;
 mod models;
 mod notebook;
+mod notes;
+mod plugins;
 mod pointer;
 mod screen;
 mod selection;
@@ -33,7 +40,9 @@ mod updates;
 mod usage;
 mod window;
 
+use attached::Attached;
 use calendar::Calendars;
+use connectors::Connectors;
 use conversation::{Input, Show, Speech, World};
 use eden_brain::Brain;
 use eden_listen::{Command, Event, Listener};
@@ -64,6 +73,8 @@ const KEYS_FLAG: &str = "--keys";
 const OPEN_FLAG: &str = "--open";
 /// Ends the Eden that is running. The installer needs this.
 const QUIT_FLAG: &str = "--quit";
+/// Deletes all saved keys and sign-ins. For the uninstaller.
+const FORGET_FLAG: &str = "--forget-keys";
 
 struct Eden {
     listener: Listener,
@@ -71,7 +82,9 @@ struct Eden {
     store: Arc<Store>,
     notebook: Arc<Notebook>,
     shelf: Arc<shelf::Shelf>,
+    attached: Attached,
     calendars: Arc<Calendars>,
+    connectors: Arc<Connectors>,
     usage: Arc<Usage>,
     /// For what the window looks up.
     web: eden_web::Web,
@@ -170,6 +183,12 @@ impl World for Desktop {
         }
     }
 
+    fn keep(&self, choices: &Choices) -> anyhow::Result<()> {
+        settings::save_choices(choices)?;
+        self.choices.lock().unwrap().clone_from(choices);
+        Ok(())
+    }
+
     fn listener(&self, command: Command) {
         if let Some(eden) = self.app.try_state::<Eden>() {
             eden.listener.send(command);
@@ -266,6 +285,9 @@ fn start(app: &AppHandle) -> anyhow::Result<()> {
     let notebook = Arc::new(Notebook::open(&data.join("memory.db"))?);
     let shelf = Arc::new(shelf::Shelf::open(&data.join("shelf.json"))?);
     let calendars = Arc::<Calendars>::default();
+    let connectors = Arc::new(Connectors::load(data.join("connectors.json")));
+    let attached = Attached(data.join("attached"));
+    attached.tidy_up(settings.keep_chats);
     let usage = Arc::new(Usage::open(data.join("usage.json")));
     let (island, start_island) = Island::start(|url| {
         if let Err(error) = window::open_in_browser(url) {
@@ -308,8 +330,10 @@ fn start(app: &AppHandle) -> anyhow::Result<()> {
                 sight: tools::window_in_front,
             },
             calendars: calendars.clone(),
+            connectors: connectors.clone(),
             shelf: shelf.clone(),
             replaced: data.join("replaced"),
+            attached: attached.clone(),
         },
         brain(&settings, &usage),
         web(),
@@ -326,6 +350,7 @@ fn start(app: &AppHandle) -> anyhow::Result<()> {
             wake_boost: settings.wake_boost,
             wake_threshold: settings.wake_threshold,
             muted: false,
+            quiet: settings.choices().quiet(),
         },
         move |event| {
             if let Event::Ready { microphone } = &event {
@@ -335,13 +360,22 @@ fn start(app: &AppHandle) -> anyhow::Result<()> {
         },
     )?;
     start_island(listener.level());
+    watch_calendars(
+        calendars.clone(),
+        notebook.clone(),
+        choices.clone(),
+        connectors.clone(),
+        conversation.clone(),
+    );
     app.manage(Eden {
         listener,
         conversation,
         store,
         notebook,
         shelf,
+        attached,
         calendars,
+        connectors,
         usage,
         web: eden_web::Web::new(Vec::new()),
         settings: Mutex::new(settings.clone()),
@@ -411,6 +445,46 @@ fn start(app: &AppHandle) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Looks at the calendars again and again, and turns what begins soon into
+/// reminders. Also closes connections that nobody uses.
+fn watch_calendars(
+    calendars: Arc<Calendars>,
+    notebook: Arc<Notebook>,
+    choices: Arc<Mutex<Choices>>,
+    connectors: Arc<Connectors>,
+    conversation: Sender<Input>,
+) {
+    let web = eden_web::Web::new(Vec::new());
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_secs(20));
+        connectors.rest();
+        let (on, usual) = {
+            let choices = choices.lock().unwrap();
+            let usual = match choices.event_minutes {
+                0.. => choices.event_minutes,
+                _ => events::NO_REMINDER,
+            };
+            (choices.on("calendar") && choices.on("reminders"), usual)
+        };
+        if !on || !calendars.used(&notebook) {
+            continue;
+        }
+        let now = clock::now();
+        // An event of the user's own can have a reminder two weeks before.
+        let (from, own_to) = (now - clock::DAY, now + 15 * clock::DAY);
+        let own = notebook.events().unwrap_or_default();
+        let mut all = notebook.events_between(from, own_to);
+        if usual != events::NO_REMINDER {
+            let to = now + usual * 60 + 60;
+            let near = calendars.between(&web, &notebook, now - 3600, to).0;
+            all.extend(near.into_iter().filter(|e| e.own.is_none()));
+        }
+        if notebook.remind_of(&events::soon(&all, &own, usual, now)) > 0 {
+            let _ = conversation.send(Input::Reminders);
+        }
+    });
+}
+
 fn page(args: &[String]) -> &'static str {
     if args.iter().any(|a| a == KEYS_FLAG) {
         "keys"
@@ -424,10 +498,26 @@ fn main() {
     if args.first().is_some_and(|a| a == SPEECH_FLAG) {
         eden_speech::worker::run(&args[1..]);
     }
+    if args.first().is_some_and(|a| a == FORGET_FLAG) {
+        std::process::exit(keys::forget_all().is_err().into());
+    }
+    if args.first().is_some_and(|a| a == claude::FLAG) {
+        if let Err(error) = claude::run() {
+            eprintln!("{error:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
             if args.iter().any(|a| a == QUIT_FLAG) {
                 return app.exit(0);
+            }
+            if args.iter().any(|a| a == claude::REFRESH_FLAG) {
+                if let Some(eden) = app.try_state::<Eden>() {
+                    let _ = eden.conversation.send(Input::Reminders);
+                }
+                return;
             }
             // Starting Eden again opens the window of the one that is running.
             window::open(app, page(&args));
@@ -446,6 +536,8 @@ fn main() {
             window::voice,
             window::choose_voice,
             window::send,
+            window::attach,
+            window::unattach,
             window::can_answer,
             window::stop,
             window::decide,
@@ -479,7 +571,30 @@ fn main() {
             window::calendars,
             window::add_calendar,
             window::remove_calendar,
-            window::agenda,
+            window::events,
+            window::event,
+            window::save_event,
+            window::remove_event,
+            window::export_calendar,
+            window::connectors,
+            window::connect_service,
+            window::add_service,
+            window::connecting,
+            window::stop_connecting,
+            window::disconnect_service,
+            window::switch_service,
+            window::save_google,
+            window::forget_google,
+            window::open_service_page,
+            window::claude_command,
+            window::add_to_claude,
+            window::plugins,
+            window::notes,
+            window::save_note,
+            window::remove_note,
+            window::focus,
+            window::start_focus,
+            window::stop_focus,
             window::news,
             window::open_update,
             window::hotkeys,
@@ -507,7 +622,10 @@ fn main() {
         ])
         .setup(move |app| {
             let app = app.handle();
-            if args.iter().any(|a| a == QUIT_FLAG) {
+            if args
+                .iter()
+                .any(|a| a == QUIT_FLAG || a == claude::REFRESH_FLAG)
+            {
                 // Nothing was running.
                 std::process::exit(0);
             }

@@ -115,6 +115,30 @@ impl Local {
         }
     }
 
+    /// The same day so many months later, unless that month is too short.
+    pub fn months_later(self, months: i64) -> Option<Self> {
+        let mut date = split(self.day * DAY)?;
+        let month = i64::from(date.wYear) * 12 + i64::from(date.wMonth) - 1 + months;
+        date.wYear = u16::try_from(month.div_euclid(12)).ok()?;
+        date.wMonth = month.rem_euclid(12) as u16 + 1;
+        Some(Self {
+            day: join(&date)?.div_euclid(DAY),
+            ..self
+        })
+    }
+
+    /// "2026-12-31 14:00", which `parse` reads.
+    pub fn stamp(self) -> String {
+        let date = split(self.day * DAY).unwrap_or_default();
+        format!(
+            "{}-{:02}-{:02} {}",
+            date.wYear,
+            date.wMonth,
+            date.wDay,
+            self.time()
+        )
+    }
+
     pub fn is_weekend(self) -> bool {
         matches!(self.weekday(), 0 | 6)
     }

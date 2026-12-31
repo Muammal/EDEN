@@ -4,6 +4,7 @@
 //! short, because free plans allow only a few thousand tokens a minute.
 
 pub mod models;
+mod money;
 mod page;
 mod pictures;
 mod research;
@@ -18,6 +19,7 @@ use std::time::Duration;
 use ureq::http::{Response, Uri};
 use ureq::Body;
 
+pub use page::decode;
 pub use pictures::Picture;
 pub use research::{site, Finding};
 

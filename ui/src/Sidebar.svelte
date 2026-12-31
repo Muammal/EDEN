@@ -3,11 +3,11 @@
   // narrow strip of icons, and the list of pages folds away by itself too.
   import { tick } from "svelte";
   import Chats from "./Chats.svelte";
-  import { eden, openChat, type Page } from "./eden.svelte";
+  import { eden, on, openChat, type Page } from "./eden.svelte";
   import { settings } from "./SettingsTabs.svelte";
   import Icon from "./Icon.svelte";
   import Search from "./Search.svelte";
-  import { CALENDAR, FOLDER, NEW_FOLDER } from "./icons";
+  import { BELL, CALENDAR, FOLDER, MEMORY, NEW_FOLDER, NOTE, SKILLS } from "./icons";
   import logo from "./identity/logo.svg";
 
   let { close }: { close: () => void } = $props();
@@ -19,15 +19,19 @@
   $effect(() => localStorage.setItem("bar", small ? "small" : "large"));
   $effect(() => localStorage.setItem("pages", folded ? "folded" : "open"));
 
-  const pages: { page: Page; name: string; icon: string }[] = [
-    { page: "calendar", name: "Calendar", icon: CALENDAR },
-    { page: "reminders", name: "Reminders", icon: "M12 7v5l3 2M12 21a8.5 8.5 0 1 0 0-17 8.5 8.5 0 0 0 0 17" },
-    { page: "memory", name: "Memory", icon: "M6 4h12v16l-6-4.5L6 20z" },
-    { page: "folders", name: "Work folders", icon: FOLDER },
-    { page: "skills", name: "Skills", icon: "M5 5h6v6H5zM13 5h6v6h-6zM5 13h6v6H5zM16 13v6M13 16h6" },
+  /** The page of a plugin is only there while the plugin is on. */
+  const all: { page: Page; name: string; icon: string; plugin?: string }[] = [
+    { page: "calendar", name: "Calendar", icon: CALENDAR, plugin: "calendar" },
+    { page: "reminders", name: "Reminders", icon: BELL, plugin: "reminders" },
+    { page: "notes", name: "Notes", icon: NOTE, plugin: "notes" },
+    { page: "memory", name: "Memory", icon: MEMORY, plugin: "memory" },
+    { page: "folders", name: "Work folders", icon: FOLDER, plugin: "folders" },
+    { page: "skills", name: "Skills", icon: SKILLS, plugin: "skills" },
     { page: "activity", name: "Activity", icon: "M4 6h2M4 12h2M4 18h2M10 6h10M10 12h10M10 18h10" },
     { page: "settings", name: "Settings", icon: "M4 7h9M19 7h1M4 17h1M11 17h9M16 4.5v5M8 14.5v5" },
   ];
+
+  const pages = $derived(all.filter(({ plugin }) => !plugin || on(plugin)));
 
   const here = (page: Page) => eden.view === page || (page === "settings" && settings.some((s) => s.page === eden.view));
 

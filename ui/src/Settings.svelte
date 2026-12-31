@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { eden, invoke, setTheme, type Choices } from "./eden.svelte";
+  import { choose, eden, invoke, setTheme, type Choices } from "./eden.svelte";
   import Pick from "./Pick.svelte";
 
   let error = $state("");
@@ -8,24 +8,21 @@
 
   /** Everything is saved as soon as it is chosen, or once a box is left. */
   async function set(change: Partial<Choices>) {
-    if (!eden.choices) return;
-    const choices = { ...$state.snapshot(eden.choices), ...change };
-    eden.choices = choices;
     error = "";
     try {
-      eden.choices = await invoke<Choices>("choose", { choices });
+      await choose(change);
       saved = "Saved";
       clearTimeout(timer);
       timer = window.setTimeout(() => (saved = ""), 2500);
     } catch (why) {
       saved = "";
       error = `Not saved: ${why}.`;
-      eden.choices = await invoke<Choices>("choices");
     }
   }
 
-  const switches: { key: "island" | "sounds" | "speak_reminders"; name: string; about: string }[] = [
+  const switches: { key: "island" | "sounds" | "speak_reminders" | "keep_listening"; name: string; about: string }[] = [
     { key: "island", name: "Sun at the top of the screen", about: "Shows while you talk with Eden, and opens for search results" },
+    { key: "keep_listening", name: "Keep listening after a reply", about: "So that you can answer without saying “Hey Eden”. Say “stop” or “that’s all” to end it" },
     { key: "sounds", name: "Sounds", about: "When Eden wakes up, has heard you, or reminds you" },
     { key: "speak_reminders", name: "Say reminders aloud", about: "Off, or while you are in a call, Eden only shows them" },
   ];
@@ -40,9 +37,9 @@
   };
 
   const seconds = $derived.by(() => {
-    const now = eden.choices?.follow_up_seconds ?? 6;
-    const all = [...new Set([0, 4, 6, 10, 15, now])].sort((a, b) => a - b);
-    return all.map((value) => ({ value, name: value ? `${value} seconds` : "Off" }));
+    const now = eden.choices?.quiet_seconds ?? 10;
+    const all = [...new Set([5, 10, 15, 20, 30, now])].sort((a, b) => a - b);
+    return all.map((value) => ({ value, name: `${value} seconds` }));
   });
 </script>
 
@@ -75,7 +72,7 @@
         </li>
       {/each}
     </ul>
-    <Pick legend="Keep listening after a reply" hint="So that you can answer without saying “Hey Eden”." options={seconds} value={c.follow_up_seconds} choose={(follow_up_seconds) => set({ follow_up_seconds })} />
+    <Pick legend="Stop listening when I say nothing for" hint="After “Hey Eden”, after a reply, and when Eden waits for your OK." options={seconds} value={c.quiet_seconds} choose={(quiet_seconds) => set({ quiet_seconds })} />
 
     <h2 class="keys">Keys that work everywhere</h2>
     <ul>

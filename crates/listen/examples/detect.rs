@@ -9,6 +9,7 @@ use eden_listen::{
     wake::{WakeWord, SPELLINGS},
 };
 use std::path::Path;
+use std::time::Duration;
 
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -42,7 +43,12 @@ fn main() -> anyhow::Result<()> {
                 }
             } else if wake.feed(rate, block) {
                 wakes.push(i as f32 / 10.0);
-                capture = Some(Capture::new(models, rate, Trigger::WakeWord)?);
+                capture = Some(Capture::new(
+                    models,
+                    rate,
+                    Trigger::WakeWord,
+                    Duration::from_secs(10),
+                )?);
             }
         }
         if let Some(c) = capture {

@@ -3,11 +3,10 @@
 use anyhow::{anyhow, Result};
 use sherpa_onnx::{LinearResampler, VadModelConfig, VoiceActivityDetector};
 use std::path::Path;
+use std::time::Duration;
 
 pub const RATE: u32 = 16_000;
 
-/// Give up if nobody speaks for this long after the wake word.
-const NO_SPEECH_SECS: f32 = 5.0;
 /// This much silence after speech ends the request.
 const END_SILENCE_SECS: f32 = 0.9;
 /// A short sound right after the wake word may be its end, or a request such as
@@ -62,10 +61,12 @@ pub struct Capture {
     silence: f32,
     /// Where in `samples` the speech was first noticed.
     start: Option<usize>,
+    /// Gives up if nobody speaks for this many seconds.
+    quiet: f32,
 }
 
 impl Capture {
-    pub fn new(models: &Path, rate: u32, trigger: Trigger) -> Result<Self> {
+    pub fn new(models: &Path, rate: u32, trigger: Trigger, quiet: Duration) -> Result<Self> {
         let mut config = VadModelConfig::default();
         config.silero_vad.model = Some(
             models
@@ -99,6 +100,7 @@ impl Capture {
             speech: 0.0,
             silence: 0.0,
             start: None,
+            quiet: quiet.as_secs_f32().min(MAX_SECS),
         })
     }
 
@@ -146,7 +148,7 @@ impl Capture {
                 && if self.heard_speech() {
                     self.silence >= self.end_silence()
                 } else {
-                    self.seconds() >= NO_SPEECH_SECS && self.silence > 0.0
+                    self.seconds() >= self.quiet && self.silence > 0.0
                 });
         if done {
             Progress::Finished
@@ -192,6 +194,8 @@ impl Capture {
 mod tests {
     use super::*;
 
+    const QUIET: Duration = Duration::from_secs(10);
+
     /// These need the models and the spoken test phrases, so they are skipped
     /// on a computer without them.
     fn setup() -> Option<(std::path::PathBuf, Vec<f32>)> {
@@ -210,7 +214,7 @@ mod tests {
         let Some((models, speech)) = setup() else {
             return;
         };
-        let mut c = Capture::new(&models, RATE, Trigger::FollowUp).unwrap();
+        let mut c = Capture::new(&models, RATE, Trigger::FollowUp, QUIET).unwrap();
         for block in blocks(&vec![0.0; RATE as usize * 40]) {
             assert_eq!(c.feed(block), Progress::Continue);
         }
@@ -226,11 +230,13 @@ mod tests {
     #[test]
     fn gives_up_after_the_wake_word_if_nobody_speaks() {
         let Some((models, _)) = setup() else { return };
-        let mut c = Capture::new(&models, RATE, Trigger::WakeWord).unwrap();
-        let blocks_fed = blocks(&vec![0.0; RATE as usize * 10])
-            .take_while(|b| c.feed(b) == Progress::Continue)
-            .count();
-        assert!((45..=55).contains(&blocks_fed), "{blocks_fed}");
-        assert!(c.finish().is_none());
+        for (quiet, expected) in [(QUIET, 95..=105), (Duration::from_secs(5), 45..=55)] {
+            let mut c = Capture::new(&models, RATE, Trigger::WakeWord, quiet).unwrap();
+            let blocks_fed = blocks(&vec![0.0; RATE as usize * 15])
+                .take_while(|b| c.feed(b) == Progress::Continue)
+                .count();
+            assert!(expected.contains(&blocks_fed), "{blocks_fed}");
+            assert!(c.finish().is_none());
+        }
     }
 }

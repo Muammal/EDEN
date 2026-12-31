@@ -28,6 +28,8 @@ export async function prepare(file: Blob): Promise<Picture> {
   }
 }
 
+export const isPicture = (file: File) => file.type.startsWith("image/");
+
 export function picturesIn(data: DataTransfer | null) {
-  return [...(data?.files ?? [])].filter((file) => file.type.startsWith("image/"));
+  return [...(data?.files ?? [])].filter(isPicture);
 }

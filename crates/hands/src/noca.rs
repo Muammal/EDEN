@@ -39,11 +39,14 @@ pub fn installed(data: &Path) -> Option<PathBuf> {
     found.pop()
 }
 
-/// Ends the controller and everything it started when it is closed.
-struct Job(HANDLE);
+/// Ends a program and everything it started when it is closed.
+pub struct Job(HANDLE);
+
+// SAFETY: a job can be used and closed from any thread.
+unsafe impl Send for Job {}
 
 impl Job {
-    fn around(child: &Child) -> Result<Self> {
+    pub fn around(child: &Child) -> Result<Self> {
         let limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
             BasicLimitInformation:
                 windows::Win32::System::JobObjects::JOBOBJECT_BASIC_LIMIT_INFORMATION {

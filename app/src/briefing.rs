@@ -14,7 +14,7 @@ const SPOKEN: usize = 6;
 pub struct Day<'a> {
     pub now: i64,
     pub who: &'a Choices,
-    /// `None` if no calendar is connected.
+    /// `None` if the user keeps no appointments.
     pub events: Option<Vec<Event>>,
     /// A calendar could not be read.
     pub incomplete: bool,
@@ -37,18 +37,20 @@ pub fn today(
     let now = clock::now();
     let tomorrow = Local::of(now).and_then(|day| day.at(0, 1).moment());
     let tomorrow = tomorrow.unwrap_or(now + clock::DAY);
-    let (events, problem) = match calendars.connected() {
+    let (events, problem) = match who.on("calendar") && calendars.used(notebook) {
         true => {
-            let (events, problem) = calendars.between(web, now, tomorrow);
+            let (events, problem) = calendars.between(web, notebook, now, tomorrow);
             (Some(events), problem)
         }
         false => (None, None),
     };
     let reminders = notebook.reminders().unwrap_or_default().into_iter();
     let reminders = reminders
+        .filter(|_| who.on("reminders"))
         .filter_map(|r| Some((r.due?, r.text)))
         .filter(|(due, _)| (now..tomorrow).contains(due));
-    let weather = (!who.home.is_empty()).then(|| web.today(&who.home).ok());
+    let wanted = !who.home.is_empty() && who.on("weather");
+    let weather = wanted.then(|| web.today(&who.home).ok());
     let whole = problem.is_none() && weather != Some(None);
     let text = text(&Day {
         now,
@@ -78,9 +80,10 @@ fn text(day: &Day) -> String {
     let mut parts = vec![format!("{hello}{name}. It is {}.", local.spoken_date())];
     if let Some(events) = &day.events {
         parts.push(appointments(events, day.now));
-    } else if day.asked {
-        parts
-            .push("I can't see your calendar yet. You can connect it on the page Calendar.".into());
+    } else if day.asked && day.who.on("calendar") {
+        parts.push(
+            "Your calendar is still empty. You can fill or connect it on the page Calendar.".into(),
+        );
     }
     if day.incomplete {
         parts.push("I could not reach your calendar just now, so something may be missing.".into());
@@ -97,7 +100,7 @@ fn text(day: &Day) -> String {
             n => format!("{n} reminders are set: "),
         };
         parts.push(format!("{start}{}.", all.join("; ")));
-    } else if day.asked && day.events.is_none() {
+    } else if day.asked && day.events.is_none() && day.who.on("reminders") {
         parts.push("No reminders are set for today.".into());
     }
     if let Some(weather) = &day.weather {
@@ -166,6 +169,8 @@ mod tests {
             all_day: start == "00:00",
             title: title.into(),
             place: place.into(),
+            own: None,
+            calendar: String::new(),
         }
     }
 
@@ -215,7 +220,7 @@ is set: at 18:00, Call mum. In Berlin it is overcast and 3 degrees."
             "Good evening. It is Thursday, 31 December."
         );
         assert!(
-            empty(None, true).contains("connect it") && empty(None, true).contains("No reminders")
+            empty(None, true).contains("still empty") && empty(None, true).contains("No reminders")
         );
     }
 }
