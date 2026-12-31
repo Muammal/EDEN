@@ -78,8 +78,8 @@ The [guide](docs/guide.md) has all of it.
 
 | System | Windows 10 or 11, 64 bits |
 |---|---|
-| Space | about 1.1 GB |
-| Memory | about 50 MB while it waits. About 1 GB more while it listens to a request and speaks, which it gives back afterwards |
+| Space | about 1.1 GB once installed. Have 1.5 GB free for the setup |
+| Memory | about 50 MB while it waits, and up to about 1.2 GB while you talk with it. It gives that back after two minutes |
 | Language | You speak English with it. Typed messages work in any language that the model knows |
 
 Uninstall it in the Windows settings. It asks whether your data should go too.
