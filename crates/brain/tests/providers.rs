@@ -126,6 +126,27 @@ fn waits_for_a_limit_that_is_over_soon() {
 }
 
 #[test]
+fn asks_again_when_there_was_no_answer() {
+    const EMPTY: &str = "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\ndata: [DONE]\n\n";
+    // Nothing at all, as when a connection breaks.
+    for nothing in [EMPTY, ""] {
+        let (url, count) = server_with(vec![nothing, GOOD]);
+        let (outcome, said) = ask(&Brain::new(vec![provider("A", &url)]));
+        assert!(matches!(outcome, Outcome::Answered(_)), "{outcome:?}");
+        assert_eq!(
+            (said.as_str(), count.load(Ordering::SeqCst)),
+            ("Hello there.", 2)
+        );
+    }
+    // One that stays silent is asked once more, and then again with the next request.
+    let (url, count) = server_with(vec!["", "", "", GOOD]);
+    let brain = Brain::new(vec![provider("A", &url), provider("B", &url)]);
+    assert!(matches!(ask(&brain).0, Outcome::Failed(_)));
+    assert_eq!(count.load(Ordering::SeqCst), 3);
+    assert_eq!(ask(&brain).1, "Hello there.");
+}
+
+#[test]
 fn explains_when_nobody_can_answer() {
     let (bad, _) = server(BAD_KEY);
     let brain = Brain::new(vec![

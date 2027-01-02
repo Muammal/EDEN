@@ -1,6 +1,7 @@
 <script lang="ts">
   // What Eden has found on the web, in the open island: results with their
   // pictures, or only pictures.
+  import { cameOut } from "./dates";
   import { eden, site, type Found } from "./eden.svelte";
   let { found }: { found: Found } = $props();
 </script>
@@ -17,7 +18,7 @@
         {#if !found.pictures}
           <span class="words" dir="auto">
             <span class="title">{card.title}</span>
-            <span class="site">{site(card.url)}</span>
+            <span class="site">{site(card.url)}{#if card.date}, {cameOut(card.date)}{/if}</span>
           </span>
         {/if}
       </a>
@@ -37,7 +38,7 @@
   .letter {
     display: grid;
     place-items: center;
-    background: light-dark(var(--eden-color-charcoal), var(--eden-color-night));
+    background: var(--on-panel);
     color: var(--eden-color-gold);
     font-size: 22px;
     font-weight: var(--eden-weight-title);

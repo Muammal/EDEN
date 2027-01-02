@@ -90,6 +90,22 @@ pub fn pull(url: &str, name: &str, on: &mut dyn FnMut(u64, u64) -> bool) -> Resu
     Err("Ollama stopped before the model was complete".into())
 }
 
+/// How much of a conversation a model keeps in mind, in tokens. What Ollama gives
+/// it on a small graphics card is too little for Eden's tools and a few web pages:
+/// it would forget the beginning, without a word.
+const REMEMBERED: u32 = 12_288;
+
+/// Lets a model keep more in mind. Its data stays the same and is not copied.
+pub fn widen(url: &str, name: &str) -> Result<(), String> {
+    let request = json!({
+        "model": name,
+        "from": name,
+        "parameters": { "num_ctx": REMEMBERED },
+        "stream": false,
+    });
+    post(Some(Duration::from_secs(60)), url, "create", request).map(drop)
+}
+
 /// Has a model write a sentence, and returns how many words it writes in a second.
 /// The memory is free again afterwards.
 pub fn try_out(url: &str, name: &str) -> Result<f64, String> {

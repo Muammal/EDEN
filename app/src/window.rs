@@ -2,6 +2,7 @@
 //! engine uses no memory the rest of the time.
 
 use crate::backup::{self, Count};
+use crate::browser::Browser;
 use crate::calendar::Listed as ListedCalendar;
 use crate::claude;
 use crate::clock::{self, Local};
@@ -10,24 +11,30 @@ use crate::conversation::{Input, Show, Written};
 use crate::dialog;
 use crate::events::Entry;
 use crate::focus::{self, Plan, Running};
+use crate::habits;
 use crate::ical::Event;
 use crate::models::{self, Installer};
 use crate::notebook::{Memory, Reminder, Repeat};
 use crate::notes::Note;
+use crate::papers;
 use crate::plugins::Plugin;
+use crate::screen::Verdict;
 use crate::services;
 use crate::settings::Choices;
-use crate::shelf::Listed;
+use crate::shelf::Card;
 use crate::store::{Chat, ChatFolder, Deed, Hit};
+use crate::undo;
 use crate::updates::{self, News};
 use crate::usage::Used;
 use crate::{Eden, Hotkey, Hotkeys};
 use eden_brain::offline::{self, Model};
+use eden_hands::folder;
 use eden_listen::Command;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Mutex;
+use std::time::Duration;
 use tauri::ipc::Channel;
 use tauri::window::Color;
 use tauri::{
@@ -39,7 +46,9 @@ use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
 };
 
-const LABEL: &str = "chat";
+pub const LABEL: &str = "chat";
+/// Blue, green, red.
+const NIGHT: u32 = 0x000A_1112;
 
 /// The way to the open window, if there is one.
 #[derive(Default)]
@@ -83,7 +92,7 @@ pub fn open(app: &AppHandle, page: &'static str) {
             .build();
         match result {
             Ok(window) => {
-                paint_title_bar(&window);
+                paint_title_bar(&window, NIGHT, true);
                 if let Some(eden) = app.try_state::<Eden>() {
                     let size = eden.choices.lock().unwrap().text_size;
                     let _ = window.set_zoom(size.into());
@@ -92,6 +101,7 @@ pub fn open(app: &AppHandle, page: &'static str) {
                 window.on_window_event(move |event| {
                     if let WindowEvent::Destroyed = event {
                         handle.state::<Line>().set(None);
+                        handle.state::<Browser>().close();
                     }
                 });
             }
@@ -100,16 +110,40 @@ pub fn open(app: &AppHandle, page: &'static str) {
     });
 }
 
-/// Night, with white letters, like the menu below it. Older versions of Windows
-/// only know the dark bar.
-fn paint_title_bar(window: &WebviewWindow) {
+/// Like the menu below it. Older versions of Windows only know a light bar and a
+/// dark one.
+#[tauri::command]
+pub fn paint(window: WebviewWindow, color: String, dark: bool) {
+    if let Some(color) = as_windows_color(&color) {
+        paint_title_bar(&window, color, dark);
+    }
+}
+
+/// "#RRGGBB" or "#RGB", as blue, green and red.
+fn as_windows_color(text: &str) -> Option<u32> {
+    let digits = text.strip_prefix('#')?;
+    let number = u32::from_str_radix(digits, 16).ok()?;
+    let (r, g, b) = match digits.len() {
+        6 => (number >> 16, number >> 8 & 0xff, number & 0xff),
+        // "#fc0" is short for "#ffcc00".
+        3 => (
+            (number >> 8) * 17,
+            (number >> 4 & 15) * 17,
+            (number & 15) * 17,
+        ),
+        _ => return None,
+    };
+    Some(b << 16 | g << 8 | r)
+}
+
+fn paint_title_bar(window: &WebviewWindow, color: u32, dark: bool) {
     let Ok(handle) = window.hwnd() else { return };
     let handle = HWND(handle.0); // Tauri has another version of this type
-    let night = 0x000A_1112_u32; // blue, green, red
+    let letters = if dark { 0x00FF_FFFF } else { NIGHT };
     for (what, value) in [
-        (DWMWA_USE_IMMERSIVE_DARK_MODE, 1),
-        (DWMWA_CAPTION_COLOR, night),
-        (DWMWA_TEXT_COLOR, 0x00FF_FFFF),
+        (DWMWA_USE_IMMERSIVE_DARK_MODE, dark.into()),
+        (DWMWA_CAPTION_COLOR, color),
+        (DWMWA_TEXT_COLOR, letters),
     ] {
         // SAFETY: each of these settings is a 32-bit number.
         let _ = unsafe { DwmSetWindowAttribute(handle, what, (&raw const value).cast(), 4) };
@@ -147,6 +181,7 @@ pub fn connect(eden: State<Eden>, line: State<Line>, channel: Channel<Show>) {
 /// allows in a minute.
 const PICTURES: usize = 2;
 const LARGEST_PICTURE: usize = 4 << 20;
+const MENTIONS: usize = 4;
 
 #[tauri::command(async)]
 pub fn send(eden: State<Eden>, mut request: Written) -> Result<(), String> {
@@ -162,6 +197,7 @@ pub fn send(eden: State<Eden>, mut request: Written) -> Result<(), String> {
     if !whole || request.pictures.len() > PICTURES {
         return Err("Eden cannot use these pictures".into());
     }
+    request.mentions.truncate(MENTIONS);
     tell(&eden, Input::Typed(request));
     Ok(())
 }
@@ -240,8 +276,26 @@ pub fn remove_folder(eden: State<Eden>, name: String) -> Result<(), String> {
 }
 
 #[tauri::command(async)]
-pub fn skills(eden: State<Eden>) -> Vec<Listed> {
-    eden.shelf.skills()
+pub fn skills(eden: State<Eden>) -> Vec<Card> {
+    eden.shelf.cards()
+}
+
+/// The instructions of a skill, for the user to read.
+#[tauri::command(async)]
+pub fn skill_text(eden: State<Eden>, id: String) -> Result<String, String> {
+    let skill = eden.shelf.skill(&id).map(|s| s.text);
+    skill.ok_or_else(|| "there is no such skill".into())
+}
+
+/// How often plugins, skills and services were used.
+#[tauri::command(async)]
+pub fn habits(eden: State<Eden>) -> habits::All {
+    eden.habits.all()
+}
+
+#[tauri::command(async)]
+pub fn forget_habit(eden: State<Eden>, name: String) {
+    eden.habits.forget(Some(&name));
 }
 
 #[tauri::command(async)]
@@ -249,7 +303,7 @@ pub fn switch_skill(eden: State<Eden>, id: String, on: bool) -> Result<(), Strin
     eden.shelf.switch(&id, on).map_err(|e| e.to_string())
 }
 
-/// Adds a skill, or changes the user's own one with this id.
+/// Adds a skill, or changes the user's own one with this id. Returns the id.
 #[tauri::command(async)]
 pub fn write_skill(
     eden: State<Eden>,
@@ -257,14 +311,17 @@ pub fn write_skill(
     name: String,
     about: String,
     text: String,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let written = eden.shelf.write_skill(&id, &name, &about, &text);
     written.map_err(|e| e.to_string())
 }
 
 #[tauri::command(async)]
 pub fn remove_skill(eden: State<Eden>, id: String) -> Result<(), String> {
-    eden.shelf.remove_skill(&id).map_err(|e| e.to_string())
+    eden.shelf.remove_skill(&id).map_err(|e| e.to_string())?;
+    // Another skill may get this id one day.
+    eden.habits.forget(Some(&format!("skill:{id}")));
+    Ok(())
 }
 
 /// Is any language model set up?
@@ -280,8 +337,79 @@ pub fn stop(eden: State<Eden>) {
 
 /// The user's click on a question.
 #[tauri::command]
-pub fn decide(eden: State<Eden>, id: u32, yes: bool) {
-    tell(&eden, Input::Decide(id, yes));
+pub fn decide(eden: State<Eden>, id: u32, answer: String, instead: String, key: bool) {
+    let verdict = match answer.as_str() {
+        "once" => Verdict::Once,
+        "always" => Verdict::Always,
+        _ => Verdict::No(instead.trim().chars().take(2000).collect()),
+    };
+    tell(&eden, Input::Decide(id, verdict, key));
+}
+
+/// Gives a waiting message to Eden now.
+#[tauri::command]
+pub fn send_now(eden: State<Eden>, id: u32) {
+    tell(&eden, Input::Now(id));
+}
+
+/// Takes a waiting message back.
+#[tauri::command]
+pub fn unsend(eden: State<Eden>, id: u32) {
+    tell(&eden, Input::Unsend(id));
+}
+
+/// Takes back a change that Eden has made to a file.
+#[tauri::command(async)]
+pub fn undo(eden: State<Eden>, id: i64) -> Result<(), String> {
+    let (shelf, papers) = (&eden.shelf, &eden.papers);
+    undo::change(&eden.store, shelf, papers, &eden.replaced, id).map_err(|e| format!("{e:#}"))
+}
+
+/// Opens a document that Eden has made, or the folder it is in.
+#[tauri::command(async)]
+pub fn open_document(eden: State<Eden>, id: i64, in_folder: bool) -> Result<(), String> {
+    let change = eden.store.change(id).map_err(|e| e.to_string())?;
+    let change = change.ok_or("Nothing is known about this file.")?;
+    papers::open(&change.path, in_folder).map_err(|e| format!("{e:#}"))
+}
+
+/// The files and notes that "@" can point at.
+#[derive(Serialize)]
+pub struct Targets {
+    files: Vec<String>,
+    notes: Vec<String>,
+}
+
+const TARGETS: usize = 8;
+
+/// Whatever has all of these words in its name. `place` is the folder that the
+/// chat is about.
+#[tauri::command(async)]
+pub fn targets(eden: State<Eden>, words: String, place: Option<String>) -> Targets {
+    let choices = eden.choices.lock().unwrap().clone();
+    let mut places = match choices.on("folders") {
+        true => eden.shelf.places(),
+        false => Vec::new(),
+    };
+    places.retain(|p| place.as_ref().is_none_or(|name| p.name == *name));
+    let notes = match choices.on("notes") {
+        true => eden.notebook.notes().unwrap_or_default(),
+        false => Vec::new(),
+    };
+    let wanted = words.to_lowercase();
+    let fits = |title: &String| {
+        let title = title.to_lowercase();
+        wanted.split_whitespace().all(|w| title.contains(w))
+    };
+    Targets {
+        files: folder::names(&places, &words, TARGETS, Duration::from_millis(600)),
+        notes: notes
+            .into_iter()
+            .map(|n| n.title)
+            .filter(fits)
+            .take(TARGETS / 2)
+            .collect(),
+    }
 }
 
 #[tauri::command(async)]
@@ -291,6 +419,7 @@ pub fn deeds(eden: State<Eden>) -> Result<Vec<Deed>, String> {
 
 #[tauri::command(async)]
 pub fn forget_deeds(eden: State<Eden>) -> Result<(), String> {
+    eden.habits.forget(None);
     eden.store.forget_deeds().map_err(|e| e.to_string())
 }
 
@@ -569,9 +698,44 @@ pub fn ollama() -> Option<PathBuf> {
 #[tauri::command(async)]
 pub fn start_ollama() -> Result<(), String> {
     match ollama() {
-        Some(program) => eden_hands::open(&program.to_string_lossy()).map_err(|e| e.to_string()),
+        Some(program) => serve(&program).map_err(|e| e.to_string()),
         None => open_in_browser("https://ollama.com/download"),
     }
+}
+
+/// Starts the part of Ollama that answers. Its app would open a window of its own.
+fn serve(app: &Path) -> std::io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    use std::process::Stdio;
+    const NO_WINDOW: u32 = 0x0800_0000;
+    std::process::Command::new(app.with_file_name("ollama.exe"))
+        .arg("serve")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(NO_WINDOW)
+        .spawn()
+        .map(drop)
+}
+
+/// Has Ollama running, if it is installed, and waits until it answers.
+pub fn wake_ollama(url: &str) {
+    const TRIES: u32 = 40;
+    if offline::version(url).is_some() {
+        return;
+    }
+    let Some(program) = ollama() else { return };
+    crate::log("starting Ollama");
+    if serve(&program).is_err() {
+        return;
+    }
+    for _ in 0..TRIES {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        if offline::version(url).is_some() {
+            return;
+        }
+    }
+    crate::log("problem: Ollama does not start");
 }
 
 #[tauri::command(async)]
@@ -670,7 +834,9 @@ pub fn stop_connecting(eden: State<Eden>) {
 
 #[tauri::command(async)]
 pub fn disconnect_service(eden: State<Eden>, id: String) -> Result<(), String> {
-    eden.connectors.disconnect(&id)
+    eden.connectors.disconnect(&id)?;
+    eden.habits.forget(Some(&format!("connector:{id}")));
+    Ok(())
 }
 
 #[tauri::command(async)]
@@ -845,4 +1011,18 @@ pub fn delete_chat(eden: State<Eden>, id: i64) -> Result<(), String> {
 #[tauri::command(async)]
 pub fn open_link(url: String) -> Result<(), String> {
     open_in_browser(&url)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_wants_colours_the_other_way_round() {
+        assert_eq!(as_windows_color("#12110A"), Some(NIGHT));
+        assert_eq!(as_windows_color("#fc0"), Some(0x0000_CCFF));
+        for bad in ["", "#", "red", "#12345", "#12110A80", "rgb(1, 2, 3)"] {
+            assert_eq!(as_windows_color(bad), None, "{bad}");
+        }
+    }
 }

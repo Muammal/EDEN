@@ -51,7 +51,9 @@ await build({
   build: {
     outDir: join(here, "../app/ui"),
     emptyOutDir: true,
-    target: "chrome120",
+    // light-dark() has to reach the browser as it is: it means something else
+    // in the parts that are always dark.
+    target: "chrome123",
     modulePreload: false,
     assetsInlineLimit: 0,
     rollupOptions: {

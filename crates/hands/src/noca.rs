@@ -278,6 +278,7 @@ impl Noca {
                 json!({ "action": kind, "target": target })
             }
             Action::Type(text) => json!({ "action": "set_text", "target": target, "text": text }),
+            Action::Enter(_) => bail!("this is only possible on web pages"),
             Action::Scroll(direction) => {
                 json!({ "action": "scroll", "target": target, "direction": direction, "amount": 3 })
             }
@@ -308,6 +309,8 @@ pub enum Action {
     Press,
     /// Replaces the text of a field.
     Type(String),
+    /// The same, and then presses Enter. Only on web pages.
+    Enter(String),
     /// "up" or "down".
     Scroll(&'static str),
 }

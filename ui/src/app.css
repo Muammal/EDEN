@@ -1,34 +1,84 @@
 @import "./identity/fonts.css";
 @import "./identity/tokens.css";
 
-/* Only the seven colours of the identity, by the names in tokens.css, and this
-   one quiet line that belongs to white. */
-:root {
-  color-scheme: light dark;
-  accent-color: light-dark(var(--eden-color-night), var(--eden-color-gold));
-  --line: light-dark(#eae6cf, var(--eden-color-charcoal));
-  /* A chosen thing: night on white, gold on night. */
-  --picked: light-dark(var(--eden-color-night), var(--eden-color-gold));
-  --on-picked: light-dark(var(--eden-color-light), var(--eden-color-night));
+/* Each look has a light base and a dark one, because the menu, the home view and
+   the message box are dark even in a light look. looks.ts says which one it is.
+   Without a word it is the identity: white and night. Buttons stay yellow. */
+:root, [data-look="eden"] {
+  --light-bg: var(--eden-color-light);
+  --light-surface: var(--eden-color-sand);
+  --light-line: #eae6cf;
+  --light-muted: var(--eden-color-honey);
+  --dark-bg: var(--eden-color-night);
+  --dark-surface: var(--eden-color-charcoal);
+  --dark-line: var(--eden-color-charcoal);
+  --dark-button: var(--eden-color-charcoal);
+  --light-button: var(--eden-color-sand);
+  --light-picked: var(--eden-color-night);
+  --on-light-picked: var(--eden-color-light);
+}
+[data-look="gray"] {
+  --light-bg: #f5f5f3;
+  --light-surface: #e6e6e2;
+  --light-line: #d9d9d4;
+  --light-muted: #6b5000;
+  --light-button: #ffeb8f;
+  --dark-bg: #1e1e1d;
+  --dark-surface: #333331;
+  --dark-line: #3d3d3a;
+  --dark-button: #55430a;
+}
+[data-look="yellow"] {
+  --light-bg: #fff7c4;
+  --light-surface: #ffeb94;
+  --light-line: #ecd976;
+  --light-muted: #694e00;
+  --light-button: #ffe04a;
+  --dark-bg: #261e02;
+  --dark-surface: #433607;
+  --dark-line: #4d3f0b;
+  --dark-button: #5f4a00;
+}
+[data-look="black"] {
+  --dark-bg: #000000;
+  --dark-surface: #1b1b19;
+  --dark-line: #2a2a27;
+  --dark-button: #3d3005;
+}
+[data-look="gray"], [data-look="yellow"] {
+  --light-picked: var(--eden-color-gold);
+  --on-light-picked: var(--eden-color-night);
 }
 
-/* The theme the user has chosen instead of the one of Windows. */
+:root:root {
+  color-scheme: light dark;
+  accent-color: light-dark(var(--light-picked), var(--eden-color-gold));
+  --eden-bg: light-dark(var(--light-bg), var(--dark-bg));
+  --eden-surface: light-dark(var(--light-surface), var(--dark-surface));
+  --eden-text: light-dark(var(--eden-color-night), var(--eden-color-light));
+  --eden-muted: light-dark(var(--light-muted), var(--eden-color-sun));
+  --eden-highlight: light-dark(var(--eden-color-sun), var(--eden-color-honey));
+  --eden-focus: light-dark(var(--eden-color-night), var(--eden-color-gold));
+  --line: light-dark(var(--light-line), var(--dark-line));
+  /* A chosen thing: night on white, and gold on everything else. */
+  --picked: light-dark(var(--light-picked), var(--eden-color-gold));
+  --on-picked: light-dark(var(--on-light-picked), var(--eden-color-night));
+  --button: light-dark(var(--light-button), var(--dark-button));
+  /* The message box and what else is always dark, and what lies on it. */
+  --panel: light-dark(var(--dark-bg), var(--dark-surface));
+  --on-panel: light-dark(var(--dark-surface), var(--dark-bg));
+}
 :root[data-theme="light"] { color-scheme: light; }
 :root[data-theme="dark"] { color-scheme: dark; }
 
-/* Night in either theme: the menu and the home view. */
+/* The menu and the home view: dark, unless the user wants them like the rest. */
 .night {
   color-scheme: dark;
   accent-color: var(--eden-color-gold);
-  --eden-bg: var(--eden-color-night);
-  --eden-surface: var(--eden-color-charcoal);
-  --eden-text: var(--eden-color-light);
-  --eden-muted: var(--eden-color-sun);
-  --eden-highlight: var(--eden-color-honey);
-  --eden-focus: var(--eden-color-gold);
   background: var(--eden-bg);
   color: var(--eden-text);
 }
+:root[data-side="same"] .night { color-scheme: inherit; }
 
 * { box-sizing: border-box; margin: 0; }
 html, body, #app { height: 100%; }
@@ -61,7 +111,7 @@ h2 { font-size: 20px; font-weight: var(--eden-weight-label); line-height: 1.4; }
   color: var(--eden-on-accent);
   transition: background var(--eden-fast);
 }
-.plain { background: var(--eden-surface); color: var(--eden-text); }
+.plain { background: var(--button); color: var(--eden-text); }
 .gold:hover:not(:disabled) { background: var(--eden-color-sun); }
 .plain:hover:not(:disabled) { background: var(--picked); color: var(--on-picked); }
 .gold:disabled, .plain:disabled { opacity: 0.45; }

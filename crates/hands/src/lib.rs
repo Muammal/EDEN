@@ -61,6 +61,17 @@ pub fn open(target: &str) -> Result<()> {
     Ok(())
 }
 
+/// Opens the folder of a file, with the file selected.
+pub fn show_in_folder(file: &std::path::Path) -> Result<()> {
+    use std::os::windows::process::CommandExt;
+    // A name cannot have quotation marks in it.
+    let what = format!("/select,\"{}\"", file.display());
+    std::process::Command::new("explorer")
+        .raw_arg(what)
+        .spawn()?;
+    Ok(())
+}
+
 /// A number that nobody can guess, from 0 up to but not including `limit`.
 pub fn random_below(limit: u32) -> Result<u32> {
     let mut bytes = [0u8; 8];

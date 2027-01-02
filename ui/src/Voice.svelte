@@ -82,7 +82,7 @@
   strong { font-size: 18px; }
   .about { line-height: 1.45; }
   .badge { color: var(--eden-muted); font-weight: var(--eden-weight-label); }
-  .chosen .badge { color: light-dark(var(--eden-color-sun), var(--eden-color-night)); }
+  .chosen .badge { color: var(--on-picked); }
   .pace { display: flex; align-items: center; gap: 18px; margin-top: 10px; }
   .pace input { flex: 0 1 300px; padding: 0; background: none; }
 </style>

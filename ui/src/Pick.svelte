@@ -19,7 +19,7 @@
   legend { font-weight: var(--eden-weight-label); padding: 0; }
   p { color: var(--eden-muted); }
   div { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
-  label { position: relative; display: flex; align-items: center; min-height: 44px; padding: 0 20px; border-radius: var(--eden-radius-pill); background: var(--eden-surface); cursor: pointer; transition: background var(--eden-fast); }
+  label { position: relative; display: flex; align-items: center; min-height: 44px; padding: 0 20px; border-radius: var(--eden-radius-pill); background: var(--button); cursor: pointer; transition: background var(--eden-fast); }
   label:hover { outline: 3px solid var(--picked); outline-offset: -3px; }
   .chosen { background: var(--picked); color: var(--on-picked); font-weight: var(--eden-weight-label); }
   label:has(:focus-visible) { outline: 3px solid var(--eden-focus); outline-offset: 2px; }

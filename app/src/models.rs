@@ -534,6 +534,10 @@ impl Installer {
             job.stage = Stage::Testing;
             job.done = job.total;
         });
+        // It answers without this too, only worse after long pages.
+        if offline::widen(url, name).is_err() {
+            crate::log("problem: the model keeps only little in mind");
+        }
         let speed = offline::try_out(url, name);
         speed.map(Some).map_err(|why| {
             format!(

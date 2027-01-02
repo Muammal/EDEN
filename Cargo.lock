@@ -1054,6 +1054,7 @@ dependencies = [
  "eden-connect",
  "eden-hands",
  "eden-listen",
+ "eden-papers",
  "eden-speech",
  "eden-web",
  "rusqlite",
@@ -1064,7 +1065,10 @@ dependencies = [
  "tauri-plugin-global-shortcut",
  "tauri-plugin-single-instance",
  "toml 0.9.12+spec-1.1.0",
+ "webview2-com",
  "windows 0.61.3",
+ "windows-core 0.62.2",
+ "wry",
  "zip",
 ]
 
@@ -1109,6 +1113,14 @@ dependencies = [
  "anyhow",
  "cpal",
  "sherpa-onnx",
+]
+
+[[package]]
+name = "eden-papers"
+version = "1.0.0"
+dependencies = [
+ "anyhow",
+ "zip",
 ]
 
 [[package]]

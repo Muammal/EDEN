@@ -3,6 +3,7 @@
 mod attached;
 mod backup;
 mod briefing;
+mod browser;
 mod calendar;
 mod canvas;
 mod claude;
@@ -14,14 +15,18 @@ mod direct;
 mod events;
 mod focus;
 mod found;
+mod habits;
 mod ical;
 mod island;
 mod keys;
+mod log;
 mod models;
 mod notebook;
 mod notes;
+mod papers;
 mod plugins;
 mod pointer;
+mod print;
 mod screen;
 mod selection;
 mod services;
@@ -36,6 +41,7 @@ mod toast;
 mod tools;
 mod tray;
 mod understand;
+mod undo;
 mod updates;
 mod usage;
 mod window;
@@ -49,8 +55,10 @@ use eden_listen::{Command, Event, Listener};
 use eden_speech::client::Worker;
 use eden_speech::protocol::{ToWorker, Turn};
 use found::Found;
+use habits::Habits;
 use island::Island;
 use notebook::Notebook;
+use papers::Papers;
 use serde::Serialize;
 use settings::{Choices, Settings};
 use sounds::Sound;
@@ -82,7 +90,11 @@ struct Eden {
     store: Arc<Store>,
     notebook: Arc<Notebook>,
     shelf: Arc<shelf::Shelf>,
+    habits: Arc<Habits>,
     attached: Attached,
+    papers: Papers,
+    /// Where the old versions of changed files are kept.
+    replaced: std::path::PathBuf,
     calendars: Arc<Calendars>,
     connectors: Arc<Connectors>,
     usage: Arc<Usage>,
@@ -284,10 +296,22 @@ fn start(app: &AppHandle) -> anyhow::Result<()> {
     });
     let notebook = Arc::new(Notebook::open(&data.join("memory.db"))?);
     let shelf = Arc::new(shelf::Shelf::open(&data.join("shelf.json"))?);
+    let habits = Arc::new(if settings.keep_chats {
+        Habits::open(data.join("habits.json"))
+    } else {
+        Habits::in_memory()
+    });
     let calendars = Arc::<Calendars>::default();
     let connectors = Arc::new(Connectors::load(data.join("connectors.json")));
     let attached = Attached(data.join("attached"));
     attached.tidy_up(settings.keep_chats);
+    let printer = app.clone();
+    let papers = Papers {
+        folder: Papers::own_folder(),
+        texts: data.join("papers"),
+        print: Arc::new(move |page| print::to_pdf(&printer, page)),
+    };
+    papers.tidy_up(settings.keep_chats);
     let usage = Arc::new(Usage::open(data.join("usage.json")));
     let (island, start_island) = Island::start(|url| {
         if let Err(error) = window::open_in_browser(url) {
@@ -318,6 +342,7 @@ fn start(app: &AppHandle) -> anyhow::Result<()> {
                 settings.unload_minutes.clamp(0.0, 1440.0) * 60.0,
             ),
             choices: settings.choices(),
+            browser: Some(Arc::new(app.state::<browser::Browser>().inner().clone())),
             controller: eden_hands::noca::installed(&data)
                 .filter(|_| settings.control_apps)
                 .map(|program| tools::Controller {
@@ -329,11 +354,17 @@ fn start(app: &AppHandle) -> anyhow::Result<()> {
                 show: pointer::show,
                 sight: tools::window_in_front,
             },
+            wake_model: {
+                let url = settings.local_url.clone();
+                Arc::new(move || window::wake_ollama(&url))
+            },
             calendars: calendars.clone(),
             connectors: connectors.clone(),
             shelf: shelf.clone(),
+            habits: habits.clone(),
             replaced: data.join("replaced"),
             attached: attached.clone(),
+            papers: papers.clone(),
         },
         brain(&settings, &usage),
         web(),
@@ -373,7 +404,10 @@ fn start(app: &AppHandle) -> anyhow::Result<()> {
         store,
         notebook,
         shelf,
+        habits,
         attached,
+        papers,
+        replaced: data.join("replaced"),
         calendars,
         connectors,
         usage,
@@ -533,6 +567,7 @@ fn main() {
             keys::remove_key,
             keys::open_key_page,
             window::connect,
+            window::paint,
             window::voice,
             window::choose_voice,
             window::send,
@@ -541,6 +576,16 @@ fn main() {
             window::can_answer,
             window::stop,
             window::decide,
+            window::send_now,
+            window::unsend,
+            window::undo,
+            window::open_document,
+            browser::browse,
+            browser::place_browser,
+            browser::browser_do,
+            browser::browser_access,
+            browser::browser_now,
+            window::targets,
             window::deeds,
             window::forget_deeds,
             window::hearing,
@@ -616,6 +661,9 @@ fn main() {
             window::add_folder,
             window::remove_folder,
             window::skills,
+            window::skill_text,
+            window::habits,
+            window::forget_habit,
             window::switch_skill,
             window::write_skill,
             window::remove_skill
@@ -631,6 +679,7 @@ fn main() {
             }
             log("starting");
             app.manage(window::Line::default());
+            app.manage(browser::Browser::new(app));
             app.manage(Hotkeys::default());
             app.manage(updates::Newest::default());
             app.manage(models::Installer::default());

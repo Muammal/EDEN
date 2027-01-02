@@ -13,6 +13,7 @@ base64 = "0.22"
 eden-connect = { path = "../crates/connect" }
 eden-brain = { path = "../crates/brain" }
 eden-hands = { path = "../crates/hands" }
+eden-papers = { path = "../crates/papers" }
 eden-listen = { path = "../crates/listen" }
 eden-speech = { path = "../crates/speech" }
 eden-web = { path = "../crates/web" }
@@ -24,4 +25,8 @@ tauri = { version = "2", features = ["tray-icon", "custom-protocol"] }
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-single-instance = "2"
 zip = { version = "9", default-features = false, features = ["deflate"] }
+# The same versions that Tauri has.
+webview2-com = "0.39"
+windows-core = "0.62"
+wry = { version = "0.58", default-features = false }
 windows = { version = "0.61", features = ["Data_Xml_Dom", "Foundation", "UI_Notifications", "Win32_Media_Audio", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Security_Credentials", "Win32_System_Com", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_System_Time", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging"] }

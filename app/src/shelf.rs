@@ -5,7 +5,7 @@ use anyhow::{ensure, Context, Result};
 use eden_hands::folder::{self, Place};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 
 /// Skills that come with Eden. Each file begins with a few lines about it.
 const BUILT_IN: [(&str, &str); 12] = [
@@ -22,7 +22,11 @@ const BUILT_IN: [(&str, &str); 12] = [
     ("meeting", include_str!("../skills/meeting.md")),
     ("error", include_str!("../skills/error.md")),
 ];
+static FROM_EDEN: LazyLock<Vec<Skill>> =
+    LazyLock::new(|| BUILT_IN.iter().map(|(id, text)| parse(id, text)).collect());
 const FOLDERS: usize = 12;
+/// A token is about this many letters.
+const TOKEN: usize = 4;
 const OWN_SKILLS: usize = 60;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -38,10 +42,9 @@ pub struct Skill {
     pub text: String,
 }
 
-/// A skill as the window shows it.
-#[derive(Clone, Debug, Serialize)]
+/// A skill with what belongs to it.
+#[derive(Clone, Debug)]
 pub struct Listed {
-    #[serde(flatten)]
     pub skill: Skill,
     /// Eden may use it without being told to.
     pub on: bool,
@@ -49,12 +52,43 @@ pub struct Listed {
     pub own: bool,
 }
 
+/// A skill in the window's list, which loads the instructions when they are opened.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Card {
+    id: String,
+    name: String,
+    group: String,
+    about: String,
+    example: String,
+    on: bool,
+    own: bool,
+    /// About how many tokens it adds to every request while it is on, and how
+    /// many more to one that uses it.
+    adds: usize,
+    brings: usize,
+}
+
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Data {
     folders: Vec<PathBuf>,
-    skills_on: Vec<String>,
+    /// From the time when skills were off at first.
+    #[serde(skip_serializing)]
+    skills_on: Option<Vec<String>>,
+    skills_off: Vec<String>,
     own_skills: Vec<Skill>,
+}
+
+impl Data {
+    /// The user has left these skills of their own off. Those that come with
+    /// Eden were only off because nobody had looked at them yet.
+    fn brought_up_to_date(mut self) -> Self {
+        if let Some(on) = self.skills_on.take() {
+            let own = self.own_skills.iter().map(|s| &s.id);
+            self.skills_off = own.filter(|id| !on.contains(id)).cloned().collect();
+        }
+        self
+    }
 }
 
 pub struct Shelf {
@@ -66,8 +100,9 @@ pub struct Shelf {
 impl Shelf {
     pub fn open(file: &Path) -> Result<Self> {
         let data = match std::fs::read(file) {
-            Ok(text) => serde_json::from_slice(&text)
-                .with_context(|| format!("{} is damaged", file.display()))?,
+            Ok(text) => serde_json::from_slice::<Data>(&text)
+                .with_context(|| format!("{} is damaged", file.display()))?
+                .brought_up_to_date(),
             Err(_) => Data::default(),
         };
         Ok(Self {
@@ -142,6 +177,17 @@ impl Shelf {
         Ok(place.map(|p| p.name).unwrap_or_default())
     }
 
+    /// The folders of tests are where no user's folder may be.
+    #[cfg(test)]
+    pub fn add_any_folder(&self, path: &Path) {
+        let path = path.canonicalize().unwrap();
+        let add = |data: &mut Data| {
+            data.folders.push(path);
+            Ok(())
+        };
+        self.change(add).unwrap();
+    }
+
     /// Takes the folder off the list. Nothing happens to the folder itself.
     pub fn remove_folder(&self, name: &str) -> Result<()> {
         let place = self.places().into_iter().find(|p| p.name == name);
@@ -152,37 +198,58 @@ impl Shelf {
         })
     }
 
-    pub fn skills(&self) -> Vec<Listed> {
+    /// What `see` makes of each skill, whether it is on, and whether it is the
+    /// user's own.
+    fn each<T>(&self, see: impl Fn(&Skill, bool, bool) -> T) -> Vec<T> {
         let data = self.data.lock().unwrap_or_else(|e| e.into_inner());
-        let own = data.own_skills.iter().cloned().map(|s| (s, true));
-        let built_in = BUILT_IN.iter().map(|(id, text)| (parse(id, text), false));
-        own.chain(built_in)
-            .map(|(skill, own)| Listed {
-                on: data.skills_on.contains(&skill.id),
-                skill,
-                own,
-            })
+        let own = data.own_skills.iter().map(|s| (s, true));
+        own.chain(FROM_EDEN.iter().map(|s| (s, false)))
+            .map(|(skill, own)| see(skill, !data.skills_off.contains(&skill.id), own))
             .collect()
     }
 
+    pub fn skills(&self) -> Vec<Listed> {
+        self.each(|skill, on, own| Listed {
+            skill: skill.clone(),
+            on,
+            own,
+        })
+    }
+
+    pub fn cards(&self) -> Vec<Card> {
+        self.each(|skill, on, own| Card {
+            id: skill.id.clone(),
+            name: skill.name.clone(),
+            group: skill.group.clone(),
+            about: skill.about.clone(),
+            example: skill.example.clone(),
+            on,
+            own,
+            adds: skill.line().chars().count().div_ceil(TOKEN),
+            brings: skill.text.chars().count().div_ceil(TOKEN),
+        })
+    }
+
     pub fn skill(&self, id: &str) -> Option<Skill> {
-        let mut all = self.skills().into_iter();
-        all.find(|s| s.skill.id == id).map(|s| s.skill)
+        let data = self.data.lock().unwrap_or_else(|e| e.into_inner());
+        let mut all = data.own_skills.iter().chain(FROM_EDEN.iter());
+        all.find(|s| s.id == id).cloned()
     }
 
     pub fn switch(&self, id: &str, on: bool) -> Result<()> {
         self.skill(id).context("there is no such skill")?;
         self.change(|data| {
-            data.skills_on.retain(|other| other != id);
-            if on {
-                data.skills_on.push(id.to_owned());
+            data.skills_off.retain(|other| other != id);
+            if !on {
+                data.skills_off.push(id.to_owned());
             }
             Ok(())
         })
     }
 
     /// Adds a skill of the user's own, or changes it if `id` is not empty.
-    pub fn write_skill(&self, id: &str, name: &str, about: &str, text: &str) -> Result<()> {
+    /// Returns its id.
+    pub fn write_skill(&self, id: &str, name: &str, about: &str, text: &str) -> Result<String> {
         let tidy = |text: &str, limit: usize| -> String {
             let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
             line.chars().take(limit).collect()
@@ -195,28 +262,29 @@ impl Shelf {
             let same = |s: &&mut Skill| s.id == id;
             if let Some(skill) = data.own_skills.iter_mut().find(same) {
                 (skill.name, skill.about, skill.text) = (name, about, text);
-                return Ok(());
+                return Ok(id.to_owned());
             }
             ensure!(id.is_empty(), "there is no such skill");
             ensure!(data.own_skills.len() < OWN_SKILLS, "that is enough skills");
             let used = |n: &usize| !data.own_skills.iter().any(|s| s.id == format!("own-{n}"));
             let n = (1..).find(used).unwrap_or_default();
+            let id = format!("own-{n}");
             data.own_skills.push(Skill {
-                id: format!("own-{n}"),
+                id: id.clone(),
                 name,
                 group: "Your own".into(),
                 about,
                 example: String::new(),
                 text,
             });
-            Ok(())
+            Ok(id)
         })
     }
 
     pub fn remove_skill(&self, id: &str) -> Result<()> {
         self.change(|data| {
             data.own_skills.retain(|s| s.id != id);
-            data.skills_on.retain(|other| other != id);
+            data.skills_off.retain(|other| other != id);
             Ok(())
         })
     }
@@ -238,6 +306,13 @@ impl Shelf {
         }
         self.write_skill("", &skill.name, &skill.about, &skill.text)?;
         Ok(true)
+    }
+}
+
+impl Skill {
+    /// What the language model reads about it in every request.
+    pub fn line(&self) -> String {
+        format!("- {}: {}\n", self.name, self.about)
     }
 }
 
@@ -264,6 +339,7 @@ fn parse(id: &str, file: &str) -> Skill {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn every_built_in_skill_is_complete() {
@@ -282,16 +358,41 @@ mod tests {
         shelf
             .write_skill("", "Haiku", "Writes one", "Write a haiku.")
             .unwrap();
-        shelf
+        let id = shelf
             .write_skill("own-1", "Haiku", "Writes two", "Write two.")
             .unwrap();
-        shelf.switch("own-1", true).unwrap();
+        assert_eq!(id, "own-1");
         assert!(shelf.switch("nothing", true).is_err());
         let first = &shelf.skills()[0];
         assert!(first.on && first.own && first.skill.text == "Write two.");
         assert!(!shelf.restore_skill(&first.skill).unwrap());
+        shelf.switch("own-1", false).unwrap();
+        shelf.switch("quiz", false).unwrap();
+        let off = |shelf: &Shelf| -> Vec<_> {
+            let cards = shelf.cards().into_iter();
+            cards.filter(|c| !c.on).map(|c| c.id).collect()
+        };
+        assert_eq!(off(&shelf), ["own-1", "quiz"]);
+        assert!(!serde_json::to_string(&shelf.cards())
+            .unwrap()
+            .contains("Write two"));
+        // A new one in its place begins as if the old one had never been there.
         shelf.remove_skill("own-1").unwrap();
-        assert!(shelf.skills().iter().all(|s| !s.on && !s.own));
+        shelf.write_skill("", "Limerick", "", "Write it.").unwrap();
+        assert_eq!(off(&shelf), ["quiz"]);
+    }
+
+    #[test]
+    fn skills_from_before_are_kept_as_the_user_left_them() {
+        let own = |id: &str| json!({ "id": id, "name": id, "group": "", "about": "", "example": "", "text": "x" });
+        let old = json!({ "folders": [], "skills_on": ["own-1"], "own_skills": [own("own-1"), own("own-2")] });
+        let data: Data = serde_json::from_value(old).unwrap();
+        let data = data.brought_up_to_date();
+        assert_eq!(data.skills_off, ["own-2"]);
+        let new = serde_json::to_value(&data).unwrap();
+        assert!(new.get("skills_on").is_none());
+        let again = serde_json::from_value::<Data>(new).unwrap();
+        assert_eq!(again.brought_up_to_date().skills_off, ["own-2"]);
     }
 
     #[test]

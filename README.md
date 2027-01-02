@@ -21,20 +21,39 @@ Eden waits quietly until you say "Hey Eden". Then it answers, looks things up, k
 does small jobs on your computer. It hears and speaks on your own machine, works with free language models
 or one that runs locally, and asks before it does anything that matters.
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/chat-dark.webp"><img src="docs/images/chat-light.webp" alt="A chat in which Eden explains how a heat pump works, with its steps and three sources"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/chat-dark.webp"><img src="docs/images/chat-light.webp" alt="A chat in which Eden explains how a heat pump works, with what it searched and read, and three sources"></picture>
 
 ## What it does
 
 <table>
 <tr>
+<td colspan="2" valign="top">
+
+**Shows its work.** Every step is a line in the chat, with the time it took. Plans, changes to files and questions appear where the work happens, and a change can be undone.<br><br><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/work-dark.webp"><img src="docs/images/work-light.webp" alt="Eden works through a plan, has read two notes and searched the web, and asks whether it may change a line in a note"></picture>
+
+</td>
+</tr>
+<tr>
 <td width="50%" valign="top">
 
-**Finds things out.** It searches the web, shows the results while it reads, and names its sources. Deep research compares several pages.<br><br><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/search-dark.webp"><img src="docs/images/search-light.webp" alt="Eden shows search results while it works on an answer"></picture>
+**Finds things out.** It searches the web and the news, reads the best pages, and links each fact to its source. Deep research compares several pages.<br><br><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/search-dark.webp"><img src="docs/images/search-light.webp" alt="Eden shows search results while it works on an answer"></picture>
 
 </td>
 <td width="50%" valign="top">
 
 **Asks first.** Whatever sends, changes or deletes something in a connected service waits for your click, with every detail on show.<br><br><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/approval-dark.webp"><img src="docs/images/approval-light.webp" alt="Eden asks whether it may create a draft in Gmail, and shows the whole text"></picture>
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+**Browses with you.** A browser opens beside the chat. Use it yourself, or let Eden click and type there while you watch.<br><br><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/browser-dark.webp"><img src="docs/images/browser-light.webp" alt="A web page beside the chat, with a gold frame while Eden works on it"></picture>
+
+</td>
+<td width="50%" valign="top">
+
+**Makes documents.** Word, Excel, PowerPoint and PDF files with real headings, tables and formulas, ready to open and change.<br><br><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/documents-dark.webp"><img src="docs/images/documents-light.webp" alt="Three finished documents in the chat, each with a button to open it"></picture>
 
 </td>
 </tr>
@@ -58,7 +77,7 @@ or one that runs locally, and asks before it does anything that matters.
 </td>
 <td width="50%" valign="top">
 
-**Does only what you want.** Fourteen plugins, each with a switch. What is off does not exist for the language model.<br><br><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/plugins-dark.webp"><img src="docs/images/plugins-light.webp" alt="The plugins with their switches"></picture>
+**Does only what you want.** Sixteen plugins, twelve skills and the ones you write, each with a switch. What is off does not exist for the language model.<br><br><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/plugins-dark.webp"><img src="docs/images/plugins-light.webp" alt="The plugins in a list with switches, and beside it what the calendar can do"></picture>
 
 </td>
 </tr>
@@ -92,6 +111,8 @@ Uninstall it in the Windows settings. It asks whether your data should go too.
 | "Put the dentist on Friday at 3" | adds it to your calendar, and reminds you before |
 | "Do some deep research on heat pumps" | reads several pages, compares them and names them |
 | "What does this error on my screen mean?" | looks at the window in front |
+| "Make slides about volcanoes" | writes them and saves a PowerPoint file |
+| "Open wikipedia.org and look up tides" | does it in the browser beside the chat |
 | "Where is the export button?" | flies its sun there and draws a line around it |
 | "Louder", "scroll down", "take a screenshot" | does it at once, without the language model |
 | "Stop" | ends talking and listening. So do ten seconds of silence |

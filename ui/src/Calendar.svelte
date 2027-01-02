@@ -6,6 +6,7 @@
   import EventForm from "./EventForm.svelte";
   import Icon from "./Icon.svelte";
   import { LEFT, PLUS, RIGHT } from "./icons";
+  import { lists } from "./lists.svelte";
 
   /** `own` is the number of an event in the user's own calendar. Others are from `calendar`. */
   type Event = { start: number; end: number; all_day: boolean; title: string; place: string; own: number | null; calendar: string };
@@ -188,7 +189,7 @@
     <p class="hint">This counts for connected calendars too. Each event of your own can have another time.</p>
   {:else if eden.choices}
     <h2>Reminders</h2>
-    <p>Eden does not remind you of appointments while the plugin Reminders is off. <button class="link" onclick={() => (eden.view = "plugins")}>Open Plugins</button></p>
+    <p>Eden does not remind you of appointments while the plugin Reminders is off. <button class="link" onclick={() => { lists.chosen.plugins = "plugin:reminders"; eden.view = "plugins"; }}>Open Plugins</button></p>
   {/if}
 
   <h2>Briefing</h2>

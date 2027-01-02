@@ -7,12 +7,28 @@ use eden_hands::sound::Media;
 
 /// Lower case, without punctuation, Eden's name and "please".
 fn plain(text: &str) -> Vec<String> {
-    text.to_lowercase()
+    // "Hi Eden" and the like only call Eden. "Hi" alone is for Eden to answer.
+    let greeting = text
+        .to_lowercase()
+        .find("eden")
+        .filter(|_| calls_eden(text));
+    text.to_lowercase()[greeting.unwrap_or_default()..]
         .replace('’', "'")
         .split(|c: char| !c.is_alphanumeric() && c != '\'')
         .filter(|w| !matches!(*w, "" | "eden" | "hey" | "please"))
         .map(str::to_owned)
         .collect()
+}
+
+/// Does this begin with Eden's name, as a new request does?
+pub fn calls_eden(text: &str) -> bool {
+    let text = text.to_lowercase();
+    let words = text.split(|c: char| !c.is_alphanumeric());
+    let words: Vec<_> = words.filter(|w| !w.is_empty()).take(2).collect();
+    matches!(
+        words.as_slice(),
+        ["eden", ..] | ["hey" | "hi" | "hello" | "ok" | "okay", "eden"]
+    )
 }
 
 /// Does the user want Eden to stop talking and listening? "Stop the music" is
@@ -500,12 +516,14 @@ pub enum Mode {
     Research,
     /// Work it out in steps.
     Think,
+    /// Show the steps to the user before anything is changed.
+    Plan,
 }
 
 impl Mode {
     /// The user has said that this may take a while.
     pub fn thorough(self) -> bool {
-        matches!(self, Self::Research | Self::Think)
+        matches!(self, Self::Research | Self::Think | Self::Plan)
     }
 }
 
@@ -699,7 +717,7 @@ mod tests {
         for (text, expected) in [
             ("Turn off the calendar plugin.", Some(("calendar", false))),
             (
-                "Hey Eden, switch the web search plug-in on.",
+                "Hello Eden, switch the web search plug-in on.",
                 Some(("web", true)),
             ),
             ("Enable the currency plugin", Some(("money", true))),
@@ -723,6 +741,7 @@ mod tests {
         for t in [
             "Stop.",
             "Hey Eden, stop!",
+            "Hi Eden, stop!",
             "Never mind.",
             "That's all, please.",
             "Stop listening.",

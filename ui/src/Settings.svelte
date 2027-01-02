@@ -1,5 +1,7 @@
 <script lang="ts">
-  import { choose, eden, invoke, setTheme, type Choices } from "./eden.svelte";
+  import Base from "./Base.svelte";
+  import { choose, eden, invoke, setLooks, type Choices } from "./eden.svelte";
+  import { bases } from "./looks";
   import Pick from "./Pick.svelte";
 
   let error = $state("");
@@ -59,7 +61,12 @@
 
     <h2>Look</h2>
     <div class="group">
-      <Pick legend="Theme" hint="The side bar and the start page are always dark." options={[{ value: "system", name: "Like Windows" }, { value: "light", name: "Light" }, { value: "dark", name: "Dark" }]} value={eden.theme} choose={setTheme} />
+      <Pick legend="Theme" options={[{ value: "system", name: "Like Windows" }, { value: "light", name: "Light" }, { value: "dark", name: "Dark" }]} value={eden.looks.mode} choose={(mode) => setLooks({ mode })} />
+      {#if eden.looks.mode !== "dark"}<Base of="light" legend="Light colours" bases={bases.light} value={eden.looks.light} choose={(light) => setLooks({ light })} />{/if}
+      {#if eden.looks.mode !== "light"}<Base of="dark" legend="Dark colours" bases={bases.dark} value={eden.looks.dark} choose={(dark) => setLooks({ dark })} />{/if}
+      {#if eden.looks.mode !== "dark"}
+        <Pick legend="Side bar and start page" hint="While the rest of the window is light." options={[{ value: "dark", name: "Dark" }, { value: "same", name: "Light too" }]} value={eden.looks.side} choose={(side) => setLooks({ side })} />
+      {/if}
       <Pick legend="Text size" options={[{ value: 0.9, name: "Small" }, { value: 1, name: "Normal" }, { value: 1.15, name: "Large" }, { value: 1.3, name: "Very large" }]} value={Math.round(c.text_size * 100) / 100} choose={(text_size) => set({ text_size })} />
     </div>
 

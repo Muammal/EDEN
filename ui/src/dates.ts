@@ -11,6 +11,10 @@ export function day(date: string) {
   return new Date(year, month - 1, dayOfMonth);
 }
 
+/** When a page came out: "31 Dec 2026", or whatever its service says, such as "3 days ago". */
+export const cameOut = (date: string) =>
+  /^\d{4}-\d\d-\d\d$/.test(date) ? day(date).toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" }) : date;
+
 export const later = (date: Date, days: number) => new Date(date.getFullYear(), date.getMonth(), date.getDate() + days);
 
 /** The first day of the week where the user lives: 0 is Sunday. */

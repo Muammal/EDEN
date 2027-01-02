@@ -1,5 +1,5 @@
 <script lang="ts">
-  // One service: how to connect it, and what it can do then.
+  // How to connect a service.
   import { onDestroy } from "svelte";
   import { invoke, type Connector } from "./eden.svelte";
   import Icon from "./Icon.svelte";
@@ -13,7 +13,6 @@
   let busy = $state(false);
   let telling = $state("");
   let error = $state("");
-  let done = $state("");
   let other = $state(false);
   let timer = 0;
 
@@ -21,23 +20,23 @@
   const title = $derived(connector?.name ?? "Add your own");
 
   export function open() {
-    [error, done, other] = ["", "", false];
+    [error, other] = ["", false];
     dialog.showModal();
   }
 
-  async function run(action: () => Promise<unknown>, after: string) {
-    [busy, error, done, telling] = [true, "", "", ""];
+  async function run(action: () => Promise<unknown>) {
+    [busy, error, telling] = [true, "", ""];
     // Eden says what the user has to do meanwhile.
     timer = window.setInterval(async () => (telling = await invoke<string>("connecting")), 700);
     try {
       await action();
-      done = after;
     } catch (why) {
       error = `Not connected: ${why}.`;
     }
     clearInterval(timer);
     busy = false;
     await changed();
+    if (!error) dialog.close();
   }
 
   async function connect() {
@@ -51,7 +50,7 @@
       [id, secret, other] = ["", "", false];
       await changed();
     }
-    await run(() => invoke("connect_service", { id: connector!.id, token }), `${title} is connected.`);
+    await run(() => invoke("connect_service", { id: connector!.id, token }));
     if (!error) token = "";
   }
 
@@ -59,19 +58,7 @@
     run(async () => {
       await invoke("add_service", { name, place });
       [name, place] = ["", ""];
-    }, "Connected. It is in the list now.");
-
-  async function disconnect() {
-    error = "";
-    try {
-      await invoke("disconnect_service", { id: connector!.id });
-      if (connector!.way === "own") dialog.close();
-      done = "Disconnected.";
-    } catch (why) {
-      error = `Not disconnected: ${why}.`;
-    }
-    await changed();
-  }
+    });
 
   const stop = () => busy && invoke("stop_connecting");
   const page = (id: string) => invoke("open_service_page", { id });
@@ -128,14 +115,7 @@
       </form>
     {/if}
     {#if busy && telling}<p class="telling" role="status">{telling}</p>{/if}
-    {#if error}<p class="error" role="alert">{error}</p>{:else if done}<p class="told" role="status">{done}</p>{/if}
-    {#if connector?.connected}
-      <h3>What it can do</h3>
-      <ul>
-        {#each connector.tools as [tool, reads], i (i)}<li><span>{tool}</span><span class="hint">{connector.way === "own" || !reads ? "Asks you" : "Only reads"}</span></li>{/each}
-      </ul>
-      <button class="plain" onclick={disconnect}>Disconnect</button>
-    {/if}
+    {#if error}<p class="error" role="alert">{error}</p>{/if}
   </div>
 </dialog>
 
@@ -147,18 +127,14 @@
   header :global(.logo) { width: 30px; height: 30px; }
   h2 { flex: 1; margin: 0; font-size: 26px; }
   header button { margin-right: -10px; }
-  h3 { font-size: 18px; margin: 22px 0 8px; }
   .about { overflow-wrap: anywhere; }
   form { display: grid; gap: 14px; margin-top: 14px; }
   label { display: grid; gap: 4px; font-weight: var(--eden-weight-label); }
   label input { font-weight: var(--eden-weight-body); width: 100%; }
   ol { margin: 0; padding-left: 24px; display: grid; gap: 8px; }
   .row { display: flex; gap: 10px; }
-  ul { list-style: none; padding: 6px 16px; margin: 0 0 16px; max-height: 260px; overflow-y: auto; border-radius: var(--eden-radius-s); background: var(--eden-surface); }
   li { overflow-wrap: anywhere; }
-  ul li { display: flex; justify-content: space-between; gap: 16px; padding: 5px 0; }
   .hint { color: var(--eden-muted); }
-  ul .hint { flex: none; }
-  .telling, .error, .told { margin-top: 14px; }
+  .telling, .error { margin-top: 14px; }
   .telling { font-weight: var(--eden-weight-label); user-select: text; overflow-wrap: anywhere; }
 </style>

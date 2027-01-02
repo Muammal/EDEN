@@ -360,6 +360,7 @@ mod tests {
             title: "Ein längerer Titel über Fahrräder, دراجة".into(),
             url: url.into(),
             text: String::new(),
+            ..Default::default()
         };
         let found = Found::results("bikes", &[source("https://a.example"), source("b")]);
         let sheet = Sheet::new(&found, 1.25).unwrap();

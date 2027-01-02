@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { cameOut } from "./dates";
   import { eden, site, type Source } from "./eden.svelte";
   let { sources }: { sources: Source[] } = $props();
 </script>
@@ -11,10 +12,10 @@
     </button>
   </header>
   <ol>
-    {#each sources as source (source.url + source.title)}
+    {#each sources as source, i (source.url + source.title)}
       <li>
         <a href={source.url} title={source.url}>
-          <span class="site">{site(source.url)}</span>
+          <span class="site"><b>{i + 1}</b>{site(source.url)}{#if source.date}, {cameOut(source.date)}{/if}</span>
           <span class="title">{source.title}</span>
         </a>
         <p>{source.text}</p>
@@ -33,6 +34,7 @@
   a { text-decoration: none; color: inherit; display: block; }
   a:hover .title { text-decoration: underline; text-underline-offset: 4px; }
   .site { display: block; color: var(--eden-muted); }
+  b { display: inline-block; min-width: 24px; margin-right: 8px; padding: 0 6px; border-radius: var(--eden-radius-pill); background: var(--eden-highlight); color: var(--eden-text); font-weight: var(--eden-weight-label); text-align: center; }
   .title { font-weight: var(--eden-weight-label); line-height: 1.4; }
   p { margin-top: 5px; display: -webkit-box; -webkit-line-clamp: 4; line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
   @media (max-width: 1000px) { aside { position: absolute; inset: 0 0 0 auto; z-index: 2; } }

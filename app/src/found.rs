@@ -28,6 +28,7 @@ pub struct Found {
 pub struct Card {
     pub title: String,
     pub url: String,
+    pub date: String,
     #[serde(serialize_with = "with_address")]
     pub picture: Option<Jpeg>,
 }
@@ -51,6 +52,7 @@ impl Found {
         let cards = sources.iter().take(CARDS).map(|s| Card {
             title: s.title.split_whitespace().collect::<Vec<_>>().join(" "),
             url: s.url.clone(),
+            date: s.date.clone(),
             picture: None,
         });
         Self {
@@ -92,11 +94,13 @@ impl Found {
             title: found[*i].title.clone(),
             url: found[*i].page.clone(),
             text: found[*i].credit.clone(),
+            ..Default::default()
         });
         let sources: Vec<_> = sources.collect();
         let cards = ready.iter().zip(&sources).map(|((_, jpeg), s)| Card {
             title: s.title.clone(),
             url: s.url.clone(),
+            date: String::new(),
             picture: Some(jpeg.clone()),
         });
         let found = Self {
@@ -135,6 +139,7 @@ mod tests {
             title: "One\n two".into(),
             url: url.into(),
             text: String::new(),
+            date: "2026-12-31".into(),
         };
         let all = ["https://a.example/", "https://b.example/", "c", "d"].map(source);
         let mut found = Found::results("bikes", &all);

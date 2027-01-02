@@ -67,6 +67,13 @@ impl Attached {
             .collect()
     }
 
+    /// Those of these names that are files of the chat.
+    pub fn known(&self, chat: i64, names: &[String]) -> Vec<String> {
+        let folder = self.of(chat);
+        let names = names.iter().take(MOST).map(|n| tidy(n));
+        names.filter(|n| folder.join(n).is_file()).collect()
+    }
+
     /// The folder with the files of this chat, if there are any.
     pub fn place(&self, chat: Option<i64>) -> Option<Place> {
         let path = self.of(chat?);
@@ -111,7 +118,7 @@ pub fn with_names(text: &str, names: &[String]) -> String {
 }
 
 /// A name that Windows takes, and that cannot lead anywhere else.
-fn tidy(name: &str) -> String {
+pub fn tidy(name: &str) -> String {
     let name = name.rsplit(['/', '\\']).next().unwrap_or_default();
     let name: String = name
         .chars()
@@ -135,7 +142,7 @@ fn tidy(name: &str) -> String {
 }
 
 /// The name, or one with a number if there is already such a file.
-fn free(folder: &Path, name: &str) -> String {
+pub fn free(folder: &Path, name: &str) -> String {
     let (stem, ending) = name.rsplit_once('.').unwrap_or((name, ""));
     let others = (2..).map(|n| format!("{stem} {n}.{ending}"));
     std::iter::once(name.to_owned())

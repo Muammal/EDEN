@@ -5,6 +5,7 @@
 
 pub mod models;
 mod money;
+mod news;
 mod page;
 mod pictures;
 mod research;
@@ -22,6 +23,7 @@ use ureq::Body;
 pub use page::decode;
 pub use pictures::Picture;
 pub use research::{site, Finding};
+pub use search::{Search, Since};
 
 const PLACES: &str = "https://geocoding-api.open-meteo.com/v1/search";
 const GITHUB: &str = "https://api.github.com";
@@ -34,11 +36,14 @@ const PAGE_BYTES: u64 = 3 << 20;
 const CALENDAR_BYTES: u64 = 20 << 20;
 
 /// Something an answer was based on.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Source {
     pub title: String,
     pub url: String,
     pub text: String,
+    /// When it came out, if that is known.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub date: String,
 }
 
 #[derive(Clone)]
@@ -77,14 +82,11 @@ impl Web {
         }
     }
 
-    /// The best results, each with an excerpt.
-    pub fn search(&self, query: &str) -> Result<Vec<Source>> {
-        let mut found = self.find(query)?;
-        if found.iter().all(|s| s.text.is_empty()) {
-            found = self.with_excerpts(query, found);
-        }
+    /// The best results, with what the first of them say about the question.
+    pub fn search(&self, search: &Search) -> Result<Vec<Source>> {
+        let mut found = self.find(search)?;
         found.truncate(RESULTS);
-        Ok(found)
+        Ok(self.with_excerpts(&search.words, found))
     }
 
     /// The readable text of a public web page.
@@ -137,16 +139,22 @@ impl Web {
             .read_to_string()
             .map_err(|_| "the page is too large or broke off")?;
         let url = uri.to_string();
-        let (title, text, links) = if kind.contains("html") {
-            let (title, readable) = page::readable(&text, &url);
-            (title, readable, page::links(&text, &uri))
+        let (title, text, links, date) = if kind.contains("html") {
+            let (title, readable, date) = page::readable(&text, &url);
+            (title, readable, page::links(&text, &uri), date)
         } else {
-            (url.clone(), text, Vec::new())
+            (url.clone(), text, Vec::new(), String::new())
         };
         if text.trim().is_empty() {
             return Err("the page has no readable text".into());
         }
-        Ok((Source { title, url, text }, links))
+        let page = Source {
+            title,
+            url,
+            text,
+            date,
+        };
+        Ok((page, links))
     }
 
     /// The calendar at this address, which is private. No error repeats it.
@@ -203,6 +211,7 @@ impl Web {
             title: format!("Weather in {where_}"),
             url: "https://open-meteo.com/".into(),
             text: weather_text(&data).ok_or("unexpected answer")?,
+            ..Default::default()
         })
     }
 
@@ -344,6 +353,7 @@ fn source(title: &str, url: &str, text: &str) -> Option<Source> {
         title: shorten(title, 160),
         url: url.to_owned(),
         text: shorten(text, SNIPPET_CHARS),
+        ..Default::default()
     })
 }
 
@@ -499,6 +509,7 @@ mod tests {
             title: "A & B".into(),
             url: "https://example.com/a?b=1".into(),
             text: "Some bold\ntext".into(),
+            ..Default::default()
         };
         assert_eq!(duckduckgo_results(html), [expected]);
     }
@@ -529,7 +540,7 @@ mod tests {
     #[ignore]
     fn live() {
         let web = Web::new(Vec::new());
-        for s in web.search("Tauri 2 release notes").unwrap() {
+        for s in web.search(&"Tauri 2 release notes".into()).unwrap() {
             println!("- {} | {}\n    {}", s.title, s.url, s.text);
         }
         println!("{:#?}", web.weather("Paris, France").unwrap());

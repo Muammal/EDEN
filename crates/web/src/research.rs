@@ -17,6 +17,10 @@ const WAVE: Duration = Duration::from_secs(9);
 /// The same for a quick search, which only needs a few lines of each.
 const GLANCE: Duration = Duration::from_secs(5);
 const GLANCE_CHARS: usize = 3000;
+/// How many pages are looked into that already came with an excerpt, and how
+/// long the answer waits for them.
+const LOOK_INTO: usize = 3;
+const GLANCE_MORE: Duration = Duration::from_millis(3500);
 /// For all pages together. Free plans allow only a few thousand tokens a minute.
 const CHARS: usize = 7000;
 /// A passage is about this long.
@@ -47,7 +51,7 @@ impl Web {
                 return Err("the user stopped this".into());
             }
             on(Finding::Searching(query.clone()));
-            match self.find(query) {
+            match self.find(&query.as_str().into()) {
                 Ok(found) => lists.push(found),
                 Err(why) => problem = why,
             }
@@ -55,7 +59,7 @@ impl Web {
         if lists.is_empty() {
             return Err(problem);
         }
-        let found = mix(lists);
+        let found = mix(lists, true);
         on(Finding::Found(found.clone()));
         let wanted = terms(&queries.join(" "));
         let first: Vec<_> = found.iter().take(PAGES).map(|s| s.url.clone()).collect();
@@ -82,21 +86,32 @@ impl Web {
         Ok(result)
     }
 
-    /// Some services only name the pages. Then Eden looks into them itself.
+    /// Looks into the first pages for what they say about the question. Services
+    /// send a few lines at most, and some only name the pages.
     pub(crate) fn with_excerpts(&self, query: &str, found: Vec<Source>) -> Vec<Source> {
-        let urls: Vec<_> = found.iter().take(PAGES).map(|s| s.url.clone()).collect();
-        let pages = self.read_together(&urls, GLANCE, &mut |_| {}, &|| false);
+        let blank = found.iter().all(|s| s.text.is_empty());
+        let (count, time) = match blank {
+            true => (PAGES, GLANCE),
+            false => (LOOK_INTO, GLANCE_MORE),
+        };
+        let urls: Vec<_> = found.iter().take(count).map(|s| s.url.clone()).collect();
+        let pages = self.read_together(&urls, time, &mut |_| {}, &|| false);
         let pages: Vec<Source> = pages.into_iter().map(|(page, _)| page).collect();
         let read = passages(&pages, &terms(query), GLANCE_CHARS);
-        // Pages that could be read come first, under the names they were found by.
+        // Without excerpts, pages that could be read come first.
         let (mut known, mut rest) = (Vec::new(), Vec::new());
         for s in found {
             match read.iter().find(|r| r.url == s.url) {
                 Some(page) => known.push(Source {
-                    text: page.text.clone(),
+                    text: with_more(&s.text, &page.text),
+                    date: match s.date.is_empty() {
+                        true => page.date.clone(),
+                        false => s.date,
+                    },
                     ..s
                 }),
-                None => rest.push(s),
+                None if blank => rest.push(s),
+                None => known.push(s),
             }
         }
         known.extend(rest);
@@ -141,8 +156,18 @@ impl Web {
     }
 }
 
-/// The best of every list first, no page twice, and at most two of one site.
-fn mix(lists: Vec<Vec<Source>>) -> Vec<Source> {
+/// The excerpt of the search, unless the passages from the page contain it.
+fn with_more(excerpt: &str, passages: &str) -> String {
+    let start: String = excerpt.chars().take(40).collect();
+    match start.is_empty() || passages.contains(&start) {
+        true => passages.to_owned(),
+        false => format!("{excerpt}\n[…]\n{passages}"),
+    }
+}
+
+/// The best of every list first, no page twice, and at most two of one site if
+/// the results should be `varied`.
+pub(crate) fn mix(lists: Vec<Vec<Source>>, varied: bool) -> Vec<Source> {
     let longest = lists.iter().map(Vec::len).max().unwrap_or_default();
     let mut lists: Vec<_> = lists.into_iter().map(Vec::into_iter).collect();
     let (mut mixed, mut sites) = (Vec::<Source>::new(), HashMap::<String, usize>::new());
@@ -152,7 +177,7 @@ fn mix(lists: Vec<Vec<Source>>) -> Vec<Source> {
             let known = mixed
                 .iter()
                 .any(|m| m.url.trim_end_matches('/') == source.url.trim_end_matches('/'));
-            if !known && *count < 2 {
+            if !known && (!varied || *count < 2) {
                 *count += 1;
                 mixed.push(source);
             }
@@ -290,6 +315,7 @@ mod tests {
             title: "T".into(),
             url: url.into(),
             text: text.into(),
+            ..Default::default()
         }
     }
 
@@ -306,9 +332,18 @@ mod tests {
             "https://c.example/",
         ];
         let list = |urls: [&str; 3]| urls.iter().map(|u| page(u, "")).collect();
-        let mixed = mix(vec![list(a), list(b)]);
+        let mixed = mix(vec![list(a), list(b)], true);
         let urls: Vec<_> = mixed.iter().map(|s| s.url.as_str()).collect();
         assert_eq!(urls, [a[0], a[1], b[1], b[2]]);
+        // Who asks for one site wants all of it.
+        assert_eq!(mix(vec![list(a), list(b)], false).len(), 5);
+    }
+
+    #[test]
+    fn puts_an_excerpt_and_passages_together() {
+        assert_eq!(with_more("", "Long text."), "Long text.");
+        assert_eq!(with_more("Long", "Long text."), "Long text.");
+        assert_eq!(with_more("Short", "Long text."), "Short\n[…]\nLong text.");
     }
 
     #[test]

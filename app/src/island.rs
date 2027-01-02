@@ -503,6 +503,7 @@ mod tests {
             title: title.into(),
             url: url.into(),
             text: String::new(),
+            ..Default::default()
         };
         let mut found = Found::results(
             if pictures {

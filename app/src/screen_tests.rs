@@ -72,10 +72,12 @@ fn run(hands: &Fake, delicate: bool, answer: bool, calls: Vec<Call>) -> (String,
     let asked = RefCell::new(Vec::new());
     let report = Job {
         task: "Say hi",
+        words: "",
         app: "chat",
         title: "Ada - chat",
         delicate,
         minimized: false,
+        web: false,
         hands,
         model: &|_, _| Ok(calls.borrow_mut().next().into_iter().collect()),
         allowed: &|question| {
@@ -181,6 +183,156 @@ fn serious_labels_are_recognised() {
     }
 }
 
+struct Site {
+    acted: RefCell<Vec<String>>,
+    moves: bool,
+}
+
+impl Hands for Site {
+    fn look(&self) -> anyhow::Result<View> {
+        let items = vec![
+            item("@e1", "searchbox", "Search", &["set_text", "press"]),
+            item("@e2", "textbox", "Your message", &["set_text", "press"]),
+            item("@e3", "link", "Blog post about cells", &["press"]),
+            item("@e4", "link", "Order now", &["press"]),
+            item("@e5", "button", "Post", &["press"]),
+        ];
+        Ok(View {
+            state: String::new(),
+            taken: Instant::now(),
+            items,
+        })
+    }
+    fn act(&self, _: &View, item: &Item, action: &Action) -> anyhow::Result<()> {
+        self.acted.borrow_mut().push(in_words(action, item));
+        Ok(())
+    }
+    fn back(&self) -> anyhow::Result<()> {
+        self.acted.borrow_mut().push("Back".into());
+        Ok(())
+    }
+    fn text(&self) -> anyhow::Result<String> {
+        Ok("Cells are small.\n\nPlants have walls.".into())
+    }
+    fn title(&self) -> Option<String> {
+        let moved = self.moves && self.acted.borrow().iter().any(|a| a.contains("Blog"));
+        Some(if moved { "Shop" } else { "Cells" }.into())
+    }
+}
+
+/// Searching, following links and going back need no click, also with full
+/// access. Sending and ordering always do.
+#[test]
+fn on_the_web_only_serious_steps_ask() {
+    let site = Site {
+        acted: RefCell::default(),
+        moves: false,
+    };
+    let back = Call {
+        name: "go_back".into(),
+        arguments: json!({}),
+    };
+    let all = [
+        act("@e1", "enter"),
+        act("@e3", "press"),
+        back,
+        act("@e2", "enter"),
+        act("@e4", "press"),
+        act("@e5", "press"),
+        finish(),
+    ];
+    let calls = RefCell::new(all.into_iter());
+    let asked = RefCell::new(Vec::new());
+    let report = Job {
+        task: "Look around",
+        words: "",
+        app: "Eden's browser",
+        title: "Cells",
+        delicate: false,
+        minimized: false,
+        web: true,
+        hands: &site,
+        model: &|_, functions| {
+            assert!(functions.to_string().contains("go_back"));
+            Ok(calls.borrow_mut().next().into_iter().collect())
+        },
+        allowed: &|question| {
+            assert!(question.click && question.note.contains("page"));
+            asked.borrow_mut().push(question.title);
+            true
+        },
+        note: &|_, _| (),
+        cancelled: &|| false,
+        settle: Duration::ZERO,
+    }
+    .run();
+    assert!(report.starts_with("Finished"), "{report}");
+    assert_eq!(site.acted.borrow().len(), 6);
+    assert_eq!(
+        asked.take(),
+        [
+            "Type in “Your message” and press Enter in “Cells”?",
+            "Press “Order now” in “Cells”?",
+            "Press “Post” in “Cells”?"
+        ]
+    );
+}
+
+/// The question names the page that is open by then, and a yes is only for that one.
+#[test]
+fn a_question_is_about_the_page_that_is_open() {
+    let site = Site {
+        acted: RefCell::default(),
+        moves: true,
+    };
+    let read = Call {
+        name: "read_text".into(),
+        arguments: json!({ "about": "walls" }),
+    };
+    let all = [read, act("@e3", "press"), act("@e4", "press"), finish()];
+    let calls = RefCell::new(all.into_iter());
+    let told = RefCell::new(Vec::new());
+    let report = Job {
+        task: "Look around",
+        words: "Look around and read",
+        app: "Eden's browser",
+        title: "Cells",
+        delicate: false,
+        minimized: false,
+        web: true,
+        hands: &site,
+        model: &|messages, _| {
+            told.borrow_mut().push(messages[1].text.clone());
+            Ok(calls.borrow_mut().next().into_iter().collect())
+        },
+        allowed: &|question| {
+            assert_eq!(question.title, "Press “Order now” in “Shop”?");
+            // Meanwhile the page goes somewhere else.
+            site.acted.borrow_mut().clear();
+            true
+        },
+        note: &|_, _| (),
+        cancelled: &|| false,
+        settle: Duration::ZERO,
+    }
+    .run();
+    assert!(report.starts_with("Finished"), "{report}");
+    assert!(site.acted.borrow().is_empty());
+    let told = told.take();
+    assert!(told[0].contains("Look around and read") && !told[0].contains("Plants"));
+    assert!(told[1].contains("Plants have walls.") && !told[2].contains("Plants"));
+    assert!(told[3].contains("another page is open now"));
+}
+
+#[test]
+fn long_texts_are_read_in_parts() {
+    let text = format!("Start\n{}\nWalls\nEnd", "word\n".repeat(2000));
+    let first = excerpt(&text, "");
+    assert!(first.starts_with("Start") && first.contains("There is more"));
+    assert!(excerpt(&text, "walls").ends_with("Walls\nEnd"));
+    assert!(excerpt(&text, "roof").starts_with("(These words are not"));
+}
+
 #[test]
 fn the_window_is_described_briefly() {
     let mut all = vec![
@@ -195,20 +347,20 @@ fn the_window_is_described_briefly() {
         states: vec!["offscreen".into()],
         ..item("@e9", "text", "Far below", &[])
     });
-    let text = describe(&all, None, false);
+    let text = describe(&all, None, false, false);
     assert_eq!(
         text,
         "@e1 textbox \"Message\" [type]\n@e2 button \"Send\" [press]\n@e3 button \"Bold\" [press]\n\
-         @e4 textbox \"Password\" (password, hidden) [type]\n"
+         @e4 textbox \"Password\" (secret, hidden) [type]\n"
     );
     assert_eq!(
-        describe(&all, Some("below"), false),
+        describe(&all, Some("below"), false, false),
         "@e9 text \"Far below\"\n"
     );
     let many: Vec<Item> = (0..2000)
         .map(|i| item(&format!("@e{i}"), "text", "Some words", &[]))
         .collect();
-    let text = describe(&many, None, false);
+    let text = describe(&many, None, false, false);
     assert!(text.len() < VIEW_CHARS + 100 && text.ends_with("use look_for)"));
 }
 

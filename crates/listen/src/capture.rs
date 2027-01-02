@@ -31,6 +31,8 @@ pub enum Trigger {
     FollowUp,
     /// The user started talking while Eden was speaking.
     Interruption,
+    /// The user went on after a pause, before Eden had begun to answer.
+    More,
     /// The user says whether Eden may do what it has just asked about.
     Answer,
 }
@@ -40,7 +42,7 @@ impl Trigger {
     pub fn by_speech(self) -> bool {
         matches!(
             self,
-            Trigger::FollowUp | Trigger::Interruption | Trigger::Answer
+            Trigger::FollowUp | Trigger::Interruption | Trigger::More | Trigger::Answer
         )
     }
 }

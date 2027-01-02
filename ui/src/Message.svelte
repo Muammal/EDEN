@@ -1,16 +1,26 @@
 <script lang="ts">
-  import { eden, invoke, type Message } from "./eden.svelte";
+  import { eden, invoke, parts, type Act, type Message } from "./eden.svelte";
   import Icon from "./Icon.svelte";
   import { PAPER } from "./icons";
+  import Log from "./Log.svelte";
   import { render } from "./markdown";
-  import Thoughts from "./Thoughts.svelte";
 
-  let { message, writing = false, last = false, found = false }: { message: Message; writing?: boolean; last?: boolean; found?: boolean } = $props();
+  let { message, writing = false, last = false, found = false, again }: { message: Message; writing?: boolean; last?: boolean; found?: boolean; again?: () => void } = $props();
   let copied = $state(false);
-  /** What was written, and the files that came with it. */
-  const sent = $derived.by(() => {
-    const [, text, names] = message.text.match(/^([^]*?)\n\n((?:Attached: .+(?:\n|$))+)$/) ?? ["", message.text, ""];
-    return { text, files: names.split("\n").filter(Boolean).map((line) => line.slice(10)) };
+  const sent = $derived(parts(message.text));
+  /** The answer in pieces, with what Eden did in between. */
+  const pieces = $derived.by(() => {
+    const all: { text: string; acts: Act[] }[] = [];
+    let from = 0;
+    for (const act of message.acts) {
+      const text = message.text.slice(from, act.at);
+      if (text.trim() || !all.length) all.push({ text, acts: [act] });
+      else all[all.length - 1].acts.push(act);
+      from = Math.max(from, act.at);
+    }
+    const rest = message.text.slice(from);
+    if (rest.trim()) all.push({ text: rest, acts: [] });
+    return all;
   });
   let put = $state<"" | "busy" | "done">("");
   let problem = $state("");
@@ -47,16 +57,19 @@
     <div class="files">{#each sent.files as name, i (i)}<span dir="auto"><Icon path={PAPER} />{name}</span>{/each}</div>
   {/if}
   <div class={["mine", { found }]} {@attach show} dir="auto">{sent.text}</div>
+  {#if again}<div class="foot own"><button title="Change this message and go on from here" onclick={again}>Edit</button></div>{/if}
 {:else}
   <article class={{ writing }}>
-    {#if message.thoughts.length}<Thoughts thoughts={message.thoughts} working={writing && !message.text} />{/if}
     {#if message.pictures.length}
       <div class="pictures web">
         {#each message.pictures as picture, i (i)}<img src={picture} alt="Found by Eden" />{/each}
       </div>
     {/if}
-    {#if message.text}<div class={["text", { found }]} {@attach show} dir="auto">{@html render(message.text)}</div>{/if}
-    {#if !writing}
+    {#each pieces as piece, i (i)}
+      {#if piece.text.trim()}<div class={["text", { found }]} {@attach show} dir="auto">{@html render(piece.text, message.sources)}</div>{/if}
+      {#if piece.acts.length}<Log acts={piece.acts} />{/if}
+    {/each}
+    {#if !writing && message.text}
       <div class="foot">
         {#if last && eden.draft && message.text}
           <button class="back" disabled={put === "busy"} onclick={putBack}>{put === "done" ? "Put back" : `Put back into ${eden.draft}`}</button>
@@ -91,14 +104,22 @@
     overflow-wrap: anywhere;
   }
   .mine { margin: 0 0 14px auto; background: var(--eden-highlight); white-space: pre-wrap; }
-  .text { max-width: 100%; background: var(--eden-surface); }
+  .text { max-width: 100%; margin-bottom: 8px; background: var(--eden-surface); }
   article { margin-bottom: 26px; }
+  article.writing { margin-bottom: 14px; }
+  .foot.own { justify-content: flex-end; margin: -10px 8px 10px; opacity: 0; transition: opacity var(--eden-fast); }
+  .mine:hover + .own, .own:is(:hover, :focus-within) { opacity: 1; }
+  @media (hover: none) { .foot.own { opacity: 1; } }
   .text :global(:is(p, ul, ol, pre, blockquote, table) + *) { margin-top: 0.75em; }
   .text :global(:is(h1, h2, h3, h4, h5, h6)) { font-size: 18px; font-weight: var(--eden-weight-title); line-height: 1.3; margin: 1.1em 0 0.4em; }
   .text :global(:first-child) { margin-top: 0; }
   .text :global(:is(ul, ol)) { padding-inline-start: 1.4em; }
   .text :global(li + li) { margin-top: 0.3em; }
   .text :global(a) { color: inherit; font-weight: var(--eden-weight-label); text-decoration-color: var(--eden-muted); text-decoration-thickness: 2px; text-underline-offset: 4px; }
+  /* The number of a source, after what comes from it. */
+  .text :global(sup) { font-size: 13px; line-height: 1; vertical-align: 0.35em; margin-inline-start: 3px; }
+  .text :global(sup a) { display: inline-block; min-width: 20px; padding: 4px 5px; border-radius: var(--eden-radius-pill); background: var(--eden-highlight); text-align: center; text-decoration: none; }
+  .text :global(sup a:hover) { background: var(--eden-accent); color: var(--eden-on-accent); }
   .text :global(code) { font: 0.94em/1.55 "Cascadia Code", Consolas, monospace; background: var(--eden-bg); border-radius: 7px; padding: 0.1em 0.4em; }
   .text :global(pre) { background: var(--eden-bg); border-radius: var(--eden-radius-s); padding: 14px 18px; overflow-x: auto; }
   .text :global(pre code) { background: none; padding: 0; }

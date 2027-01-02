@@ -461,32 +461,141 @@ fn around(line: &str, word: &str) -> String {
 /// A change that has been checked and only waits for the user's approval.
 #[derive(Debug)]
 pub struct Change {
-    path: PathBuf,
-    text: String,
+    pub path: PathBuf,
+    /// What is in the file now, if that is plain text, and what will be.
+    pub before: String,
+    pub text: String,
     pub replaces: bool,
     /// Programs read this kind of file.
     pub code: bool,
 }
 
 impl Change {
-    /// Writes the file. What it replaces is kept in `old`.
-    pub fn make(&self, old: &Path) -> Result<()> {
-        if self.path.exists() {
-            std::fs::create_dir_all(old)?;
-            let name = self.path.file_name().unwrap_or_default().to_string_lossy();
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |t| t.as_millis());
-            std::fs::copy(&self.path, old.join(format!("{now} {name}")))
-                .context("the old version could not be kept")?;
-        }
-        // A full disk must not leave half a file behind.
-        let unfinished = self.path.with_extension("eden-unfinished");
-        std::fs::write(&unfinished, &self.text)
-            .and_then(|()| std::fs::rename(&unfinished, &self.path))
-            .inspect_err(|_| drop(std::fs::remove_file(&unfinished)))
-            .context("the file could not be written")
+    /// Writes the file. What it replaces is kept in `old`, and the path of that
+    /// copy is returned.
+    pub fn make(&self, old: &Path) -> Result<Option<PathBuf>> {
+        replace(&self.path, self.text.as_bytes(), old)
     }
+}
+
+/// Writes a file. What it replaces is kept in `old`, and the path of that copy is
+/// returned.
+pub fn replace(path: &Path, bytes: &[u8], old: &Path) -> Result<Option<PathBuf>> {
+    let kept = match path.exists() {
+        true => Some(keep(path, old)?),
+        false => None,
+    };
+    put(path, bytes)?;
+    Ok(kept)
+}
+
+/// The real path of a file in one of the places. The file itself may be missing.
+pub fn at(places: &[Place], wanted: &str) -> Result<PathBuf> {
+    let path = find(places, wanted)?;
+    ensure!(!path.is_dir(), "this is a folder");
+    Ok(path)
+}
+
+fn keep(path: &Path, old: &Path) -> Result<PathBuf> {
+    std::fs::create_dir_all(old)?;
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |t| t.as_millis());
+    // Two changes can happen in the same moment.
+    let mut names = (now..).map(|n| old.join(format!("{n} {name}")));
+    let kept = names.find(|p| !p.exists()).context("no name is free")?;
+    std::fs::copy(path, &kept).context("the old version could not be kept")?;
+    Ok(kept)
+}
+
+fn put(path: &Path, bytes: &[u8]) -> Result<()> {
+    // A full disk must not leave half a file behind.
+    let unfinished = path.with_extension("eden-unfinished");
+    std::fs::write(&unfinished, bytes)
+        .and_then(|()| std::fs::rename(&unfinished, path))
+        .inspect_err(|_| drop(std::fs::remove_file(&unfinished)))
+        .context("the file could not be written")
+}
+
+/// Tells whether a file is still as Eden has left it.
+pub fn mark(bytes: &[u8]) -> String {
+    let mix = |hash: u64, byte: &u8| (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
+    let hash = bytes.iter().fold(0xcbf2_9ce4_8422_2325, mix);
+    format!("{}-{hash:016x}", bytes.len())
+}
+
+/// Brings back what was in a file before Eden changed it. `before` is the copy
+/// from then, or `None` if the file was new. What is there now is kept in `old`.
+pub fn undo(
+    places: &[Place],
+    path: &Path,
+    before: Option<&Path>,
+    marked: &str,
+    old: &Path,
+) -> Result<()> {
+    let real = path
+        .canonicalize()
+        .context("the file is not there any more")?;
+    let mut roots = places.iter().filter_map(|p| p.path.canonicalize().ok());
+    ensure!(
+        roots.any(|root| real.starts_with(root)),
+        "its folder is no longer added"
+    );
+    ensure!(
+        mark(&std::fs::read(&real)?) == marked,
+        "the file was changed again since then"
+    );
+    let bytes = match before {
+        Some(before) => Some(std::fs::read(before).context("the old version is gone")?),
+        None => None,
+    };
+    keep(&real, old)?;
+    match bytes {
+        Some(bytes) => put(&real, &bytes),
+        None => std::fs::remove_file(&real).context("the file could not be removed"),
+    }
+}
+
+/// Files that Eden can read whose path contains all the words, nearest first.
+pub fn names(places: &[Place], wanted: &str, limit: usize, time: Duration) -> Vec<String> {
+    let wanted = words(wanted);
+    let started = Instant::now();
+    let mut found = Vec::new();
+    let mut queue: VecDeque<(String, PathBuf)> = places
+        .iter()
+        .map(|p| (p.name.clone(), p.path.clone()))
+        .collect();
+    while let Some((shown, folder)) = queue.pop_front() {
+        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            if started.elapsed() > time || found.len() >= limit {
+                return found;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_symlink() || name.starts_with(['.', '$', '~']) {
+                continue;
+            }
+            let shown = format!("{shown}/{name}");
+            let lower = shown.to_lowercase();
+            if kind.is_dir() {
+                if !files::is_generated(&name.to_lowercase()) {
+                    queue.push_back((shown, entry.path()));
+                }
+                continue;
+            }
+            let known = ending(&entry.path());
+            let readable = NOTES.contains(&known.as_str())
+                || CODE.contains(&known.as_str())
+                || DOCUMENTS.contains(&known.as_str());
+            if readable && wanted.iter().all(|w| lower.contains(w.as_str())) {
+                found.push(shown);
+            }
+        }
+    }
+    found
 }
 
 /// A new file, or a new text for an old one.
@@ -499,8 +608,10 @@ pub fn write(places: &[Place], wanted: &str, text: &str) -> Result<Change> {
         code || NOTES.contains(&known.as_str()),
         "I can only write plain text files, such as .txt, .md or .csv"
     );
+    let now = std::fs::read(&path).ok().and_then(|b| plain_text(&b));
     Ok(Change {
         replaces: path.exists(),
+        before: now.unwrap_or_default(),
         path,
         text: text.to_owned(),
         code,
@@ -599,6 +710,39 @@ mod tests {
         assert!(made.status.success());
         assert!(read(&places, "Uni/link/outside.txt").is_err());
         std::fs::remove_dir(link).unwrap();
+    }
+
+    #[test]
+    fn a_change_can_be_undone_while_nobody_else_has_touched_the_file() {
+        let (root, places) = Folder::new("undo");
+        let old = root.0.join("old");
+        let change = edit(&places, "Uni/notes/a.md", "Two cats", "Two dogs").unwrap();
+        let before = change.make(&old).unwrap();
+        let marked = mark(change.text.as_bytes());
+        let back = |marked: &str| undo(&places, &change.path, before.as_deref(), marked, &old);
+        assert!(back("other").is_err());
+        assert!(undo(&[], &change.path, before.as_deref(), &marked, &old).is_err());
+        back(&marked).unwrap();
+        let now = || std::fs::read_to_string(&change.path).unwrap();
+        assert_eq!(now(), "One\r\nTwo cats\r\n");
+        // A new file goes away again, but a copy of it stays.
+        let new = write(&places, "Uni/new.md", "Hi").unwrap();
+        assert_eq!(new.make(&old).unwrap(), None);
+        undo(&places, &new.path, None, &mark(b"Hi"), &old).unwrap();
+        assert!(!new.path.exists());
+        assert_eq!(std::fs::read_dir(&old).unwrap().count(), 3);
+    }
+
+    #[test]
+    fn finds_files_by_their_names() {
+        let (root, places) = Folder::new("names");
+        std::fs::write(root.0.join("Uni/photo.jpg"), "x").unwrap();
+        std::fs::write(root.0.join("Uni/.hidden.md"), "x").unwrap();
+        std::fs::write(root.0.join("Uni/b.md"), "x").unwrap();
+        let find = |words: &str| names(&places, words, 9, Duration::from_secs(5));
+        assert_eq!(find(""), ["Uni/b.md", "Uni/notes/a.md"]);
+        assert_eq!(find("NOTES a"), ["Uni/notes/a.md"]);
+        assert!(find("photo").is_empty() && find("hidden").is_empty());
     }
 
     #[test]

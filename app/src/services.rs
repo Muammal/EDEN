@@ -838,7 +838,7 @@ mod tests {
         web.skip(search::Service::Wikipedia);
         for query in ["best museums in Lisbon", "how do heat pumps work"] {
             let from = std::time::Instant::now();
-            let found = web.search(query).unwrap();
+            let found = web.search(&query.into()).unwrap();
             println!("{query}: {:?}", from.elapsed());
             for s in &found {
                 println!("  {} {} characters", s.url, s.text.chars().count());

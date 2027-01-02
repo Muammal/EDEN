@@ -175,7 +175,7 @@
   .job, .note { background: var(--eden-surface); border-radius: 20px; padding: 14px 20px; margin: 16px 0; max-width: none; }
   .job { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
   progress { appearance: none; width: 100%; height: 12px; border: 0; }
-  progress::-webkit-progress-bar { background: light-dark(var(--eden-color-light), var(--eden-color-night)); border-radius: 6px; }
+  progress::-webkit-progress-bar { background: var(--eden-bg); border-radius: 6px; }
   progress::-webkit-progress-value { background: var(--eden-accent); border-radius: 6px; }
   ul { margin: 12px 0; }
   .busy { opacity: 0.5; }

@@ -54,6 +54,11 @@ pub(crate) fn screenshots() -> Option<PathBuf> {
     known(&FOLDERID_Screenshots)
 }
 
+/// Where the user keeps documents.
+pub fn documents() -> Option<PathBuf> {
+    known(&FOLDERID_Documents)
+}
+
 /// Desktop, Documents, Downloads, Music, Pictures and Videos, wherever they are.
 pub fn own_folders() -> Vec<PathBuf> {
     [

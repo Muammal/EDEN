@@ -129,11 +129,15 @@ fn setup() -> (Conversation<Stage>, Stage, Receiver<Input>) {
         choices: choices(),
         controller: None,
         direct: DIRECT,
+        wake_model: Arc::new(|| {}),
         calendars: Arc::default(),
         connectors: Arc::new(crate::connectors::Connectors::empty()),
         shelf: Arc::new(Shelf::in_memory()),
+        habits: Arc::new(Habits::in_memory()),
         replaced: Default::default(),
         attached: Default::default(),
+        papers: Papers::in_memory(),
+        browser: None,
     };
     (
         Conversation::new(
@@ -151,7 +155,7 @@ fn setup() -> (Conversation<Stage>, Stage, Receiver<Input>) {
 }
 
 fn from_worker(c: &mut Conversation<Stage>, message: FromWorker) {
-    let (number, turn) = (c.speech_number, c.turn);
+    let (number, turn) = (c.speech_number, c.voice);
     c.handle(Input::Worker(number, Some((turn, message))));
 }
 
@@ -160,6 +164,8 @@ fn answering(c: &mut Conversation<Stage>, request: &str, pieces: &[&str]) {
     c.handle(Input::Ear(Event::Listening(Trigger::WakeWord)));
     c.handle(Input::Ear(Event::Heard(Trigger::WakeWord, vec![0.0; 10])));
     c.request = request.into();
+    c.said = request.into();
+    c.unheard = false;
     for p in pieces {
         c.handle(Input::Delta(c.turn, format!("{p} ")));
         c.handle(Input::Piece(c.turn, p.to_string()));
@@ -180,6 +186,7 @@ fn a_whole_turn_then_follow_up_then_unload() {
             "look Thinking",
             "sound Heard",
             "1 transcribe 10",
+            "expect More",
             "request hi",
             "1 speak Hello.",
             "1 speak How are you?",
@@ -213,8 +220,15 @@ fn interrupting_silences_eden_and_remembers_what_was_heard() {
     from_worker(&mut c, FromWorker::Spoken);
     stage.take();
     c.handle(Input::Ear(Event::Listening(Trigger::Interruption)));
-    assert_eq!(stage.take(), ["done", "2 stop", "look Listening"]);
+    assert_eq!(stage.take(), ["2 stop", "look Listening"]);
+    c.handle(Input::Ear(Event::Heard(
+        Trigger::Interruption,
+        vec![0.0; 10],
+    )));
+    from_worker(&mut c, FromWorker::Text("What is the time?".into()));
     assert_eq!(c.history[1].text, "Once. Upon. —");
+    let all = stage.take();
+    assert!(all.contains(&"done".to_owned()), "{all:?}");
     // Leftovers of the old turn change nothing.
     c.handle(Input::Piece(1, "Late.".into()));
     c.handle(Input::Worker(
@@ -240,6 +254,7 @@ fn speech_for_somebody_else_is_ignored() {
 fn explains_a_missing_key_out_loud() {
     let (mut c, stage, _rx) = setup();
     c.handle(Input::Ear(Event::Listening(Trigger::Hotkey)));
+    c.unheard = true;
     stage.take();
     from_worker(&mut c, FromWorker::Text("What time is it?".into()));
     assert!(stage.take().join(" ").contains("Set API keys"));
@@ -480,11 +495,15 @@ fn live() {
         choices: choices(),
         controller: None,
         direct: DIRECT,
+        wake_model: Arc::new(|| {}),
         calendars: Arc::default(),
         connectors: Arc::new(crate::connectors::Connectors::empty()),
         shelf: Arc::new(Shelf::in_memory()),
+        habits: Arc::new(Habits::in_memory()),
         replaced: Default::default(),
         attached: Default::default(),
+        papers: Papers::in_memory(),
+        browser: None,
     };
     let tx = start(
         Live(Instant::now(), looks),
@@ -533,18 +552,17 @@ fn sherpa_wave(path: &std::path::Path) -> Vec<f32> {
         .collect()
 }
 
-fn ask(c: &mut Conversation<Stage>, title: &str) -> Receiver<bool> {
+fn ask(c: &mut Conversation<Stage>, title: &str) -> Receiver<Verdict> {
     ask_aloud(c, title, "")
 }
 
-fn ask_aloud(c: &mut Conversation<Stage>, title: &str, aloud: &str) -> Receiver<bool> {
+fn ask_aloud(c: &mut Conversation<Stage>, title: &str, aloud: &str) -> Receiver<Verdict> {
     let (answer, answered) = channel();
     let question = Question {
         title: title.into(),
-        detail: String::new(),
-        note: String::new(),
         yes: "Allow".into(),
         aloud: aloud.into(),
+        ..Default::default()
     };
     c.handle(Input::Ask(c.turn, question, answer));
     answered
@@ -580,10 +598,10 @@ fn only_a_click_on_the_open_question_counts() {
     c.on_time();
     assert!(c.pending.is_some());
 
-    c.handle(Input::Decide(7, true));
+    c.handle(Input::Decide(7, Verdict::Once, false));
     assert!(answered.try_recv().is_err(), "an old card was clicked");
-    c.handle(Input::Decide(1, true));
-    assert_eq!(answered.try_recv(), Ok(true));
+    c.handle(Input::Decide(1, Verdict::Once, false));
+    assert_eq!(answered.try_recv(), Ok(Verdict::Once));
     assert_eq!(stage.take(), ["settled"]);
 }
 
@@ -594,7 +612,7 @@ fn ending_the_turn_or_waiting_too_long_means_no() {
     let answered = ask(&mut c, "Send?");
     c.handle(Input::Stop);
     assert_eq!(answered.recv(), Err(std::sync::mpsc::RecvError));
-    c.handle(Input::Decide(1, true));
+    c.handle(Input::Decide(1, Verdict::Once, false));
     assert!(stage.take().contains(&"settled".to_owned()));
 
     let answered = ask(&mut c, "Again?");
@@ -688,6 +706,8 @@ fn the_model_is_told_what_to_remember() {
         places: &[],
         chosen_place: false,
         attached: &[],
+        made: &[],
+        page: None,
         memories: &book.memories().unwrap(),
         services: &[],
         rang: &[],
@@ -749,16 +769,171 @@ fn listens_again_and_then_says_that_it_understood_nothing() {
     c.handle(Input::Ear(Event::Heard(Trigger::Button, vec![0.0; 10])));
     from_worker(&mut c, FromWorker::Text(" ".into()));
     assert!(stage.take().join(" ").contains("speak Sorry, I didn't"));
-    // Talk that was perhaps not meant for Eden is dropped quietly.
+    // After a cough or other noise Eden still waits for the answer, but not forever.
     let (mut c, stage, _rx) = setup();
-    c.handle(Input::Ear(Event::Listening(Trigger::FollowUp)));
+    for again in [true, true, false] {
+        hear(&mut c, Trigger::FollowUp, "");
+        stage.take();
+        assert_eq!(c.follow_up_at.is_some(), again);
+        c.on_time();
+        let heard = stage.take().contains(&"expect FollowUp".to_owned());
+        assert_eq!(heard, again);
+    }
+}
+
+#[test]
+fn numbers_of_sources_are_not_read_aloud() {
+    for (written, spoken) in [
+        ("It rains [1]. Take care [2, 3][4].", "It rains. Take care."),
+        ("Press [Enter] or [x].", "Press [Enter] or [x]."),
+        ("An open [ bracket", "An open [ bracket"),
+    ] {
+        assert_eq!(without_numbers(written), spoken);
+    }
+}
+
+#[test]
+fn carries_on_after_a_noise() {
+    let (mut c, stage, _rx) = setup();
+    answering(&mut c, "tell me a story", &["Once.", "Upon."]);
+    from_worker(&mut c, FromWorker::Spoken);
+    c.handle(Input::Ear(Event::Listening(Trigger::Interruption)));
+    // The model goes on writing meanwhile.
+    c.handle(Input::Delta(1, "A time.".into()));
+    c.handle(Input::Piece(1, "A time.".into()));
+    c.handle(Input::Answered(
+        1,
+        Reply::Said(Outcome::Answered("A".into())),
+    ));
     stage.take();
-    from_worker(&mut c, FromWorker::Text(String::new()));
-    assert_eq!(stage.take(), ["look Waiting"]);
+    c.handle(Input::Ear(Event::Heard(
+        Trigger::Interruption,
+        vec![0.0; 10],
+    )));
+    from_worker(&mut c, FromWorker::Text(" . ".into()));
+    assert_eq!(
+        stage.take(),
+        [
+            "look Thinking",
+            "2 transcribe 10",
+            "look Thinking",
+            "2 speak Upon.",
+            "2 speak A time.",
+        ]
+    );
+    from_worker(&mut c, FromWorker::Playing { headphones: true });
+    assert_eq!(stage.take(), ["look Speaking", "expect Interruption"]);
+    from_worker(&mut c, FromWorker::Spoken);
+    from_worker(&mut c, FromWorker::Spoken);
+    assert!(c.state == State::Waiting && c.follow_up_at.is_some());
+    assert_eq!(c.history[1].text, "Once. Upon. A time.");
+}
+
+#[test]
+fn a_noisy_room_cannot_hold_up_an_answer_forever() {
+    let (mut c, stage, _rx) = setup();
+    answering(&mut c, "tell me a story", &["Once."]);
+    for again in [true, false] {
+        hear(&mut c, Trigger::Interruption, "");
+        stage.take();
+        from_worker(&mut c, FromWorker::Playing { headphones: true });
+        let listens = stage.take().contains(&"expect Interruption".to_owned());
+        assert_eq!(listens, again);
+    }
+}
+
+#[test]
+fn a_request_with_a_pause_in_it_is_one_request() {
+    let (mut c, stage, _rx) = setup();
+    answering(&mut c, "Tell me about.", &[]);
+    c.state = State::Thinking;
+    c.show_request();
+    let old = c.turn;
+    assert!(stage.take().contains(&"request Tell me about.".to_owned()));
+    hear(&mut c, Trigger::More, "the history of Rome.");
+    let all = stage.take();
+    let whole = "request Tell me about the history of Rome.";
+    assert!(all.contains(&whole.to_owned()), "{all:?}");
+    assert!(c.turn > old);
+    // The first half of it is nowhere any more.
+    let chats = c.store.chats().unwrap();
+    assert_eq!(chats.len(), 1);
+    assert_eq!(chats[0].title, "Tell me about the history of Rome.");
+    let mine = c.store.messages(chats[0].id).unwrap();
+    assert_eq!(mine.iter().filter(|m| m.mine).count(), 1);
+}
+
+#[test]
+fn a_request_waits_for_its_second_half() {
+    let (mut c, _stage, _rx) = setup();
+    c.handle(Input::Ear(Event::Listening(Trigger::WakeWord)));
+    c.handle(Input::Ear(Event::Heard(Trigger::WakeWord, vec![0.0; 10])));
+    c.handle(Input::Ear(Event::Listening(Trigger::More)));
+    from_worker(&mut c, FromWorker::Text("What is the.".into()));
+    assert!(c.chat.is_none(), "only half of it was asked");
+    c.handle(Input::Ear(Event::Heard(Trigger::More, vec![0.0; 10])));
+    from_worker(&mut c, FromWorker::Text("Capital of Peru?".into()));
+    let chats = c.store.chats().unwrap();
+    assert_eq!(chats[0].title, "What is the Capital of Peru?");
+}
+
+#[test]
+fn what_was_already_done_is_not_done_twice() {
+    let (mut c, _stage, _rx) = setup();
+    answering(&mut c, "Remind me at five.", &[]);
+    c.state = State::Thinking;
+    let mut act = Act::new("time", "Set a reminder", "call");
+    act.state = ActState::Done;
+    c.handle(Input::Act(c.turn, 0, act));
+    hear(&mut c, Trigger::More, "And open the browser.");
+    assert_eq!(c.history[0].text, "Remind me at five.");
+    assert_eq!(c.history[1].text, "Done: Set a reminder call.");
+    let chat = c.chat.unwrap();
+    let all = c.store.messages(chat).unwrap();
+    let mine: Vec<_> = all.iter().filter(|m| m.mine).map(|m| &m.text).collect();
+    assert_eq!(mine, ["Remind me at five.", "And open the browser."]);
+}
+
+#[test]
+fn finishes_what_it_was_saying_when_somebody_else_spoke() {
+    let (mut c, stage, _rx) = setup();
+    answering(&mut c, "tell me a story", &["Once.", "Upon.", "A time."]);
+    c.handle(Input::Answered(
+        1,
+        Reply::Said(Outcome::Answered("A".into())),
+    ));
+    from_worker(&mut c, FromWorker::Spoken);
+    c.handle(Input::Ear(Event::Listening(Trigger::Interruption)));
+    c.handle(Input::Ear(Event::Heard(
+        Trigger::Interruption,
+        vec![0.0; 10],
+    )));
+    c.brain = Arc::new(Brain::new(vec![nobody()]));
+    from_worker(&mut c, FromWorker::Text("Dinner is ready.".into()));
+    stage.take();
+    c.handle(Input::Answered(c.turn, Reply::NotForEden));
+    let all = stage.take();
+    assert!(all[0].ends_with("speak Upon.") && all[1].ends_with("speak A time."));
+    from_worker(&mut c, FromWorker::Spoken);
+    from_worker(&mut c, FromWorker::Spoken);
+    assert!(c.state == State::Waiting);
+    assert_eq!(c.history[1].text, "Once. Upon. A time.");
+}
+
+#[test]
+fn stop_ends_an_answer_at_once() {
+    let (mut c, stage, _rx) = setup();
+    answering(&mut c, "tell me a story", &["Once.", "Upon."]);
+    hear(&mut c, Trigger::Interruption, "Stop.");
+    assert!(c.state == State::Waiting && c.follow_up_at.is_none());
+    assert!(!stage
+        .take()
+        .iter()
+        .any(|l| l.ends_with("speak Upon.") && l.starts_with('2')));
 }
 
 /// Eden has asked by voice whether it may work in Notepad.
-fn asking_by_voice(c: &mut Conversation<Stage>, stage: &Stage) -> (Receiver<bool>, u32) {
+fn asking_by_voice(c: &mut Conversation<Stage>, stage: &Stage) -> (Receiver<Verdict>, u32) {
     c.handle(Input::Ear(Event::Listening(Trigger::WakeWord)));
     c.handle(Input::Ear(Event::Heard(Trigger::WakeWord, vec![0.0; 10])));
     c.request = "write hello in Notepad".into();
@@ -804,7 +979,7 @@ fn allow_and_the_number_counts_as_a_click() {
     }
     assert!(answered.try_recv().is_err());
     hear(&mut c, Trigger::Answer, &format!("Allow {number}."));
-    assert_eq!(answered.try_recv(), Ok(true));
+    assert_eq!(answered.try_recv(), Ok(Verdict::Once));
     assert_eq!(
         stage.take(),
         ["1 transcribe 10", "Cancel", "settled", "look Thinking"]
@@ -861,7 +1036,7 @@ fn a_question_that_nobody_answers_closes_the_microphone_and_stays() {
     assert!(c.pending.is_some());
     // Calling Eden still answers it.
     hear(&mut c, Trigger::WakeWord, &format!("Allow {number}."));
-    assert_eq!(answered.try_recv(), Ok(true));
+    assert_eq!(answered.try_recv(), Ok(Verdict::Once));
 }
 
 #[test]
@@ -882,7 +1057,7 @@ fn a_plain_yes_is_not_enough_and_a_no_is() {
     assert_eq!(stage.take(), ["1 transcribe 10", "expect Answer"]);
     // Calling Eden to answer works too.
     hear(&mut c, Trigger::WakeWord, "No, thanks.");
-    assert_eq!(answered.try_recv(), Ok(false));
+    assert_eq!(answered.try_recv(), Ok(Verdict::No(String::new())));
 }
 
 #[test]
@@ -897,7 +1072,7 @@ fn three_wrong_numbers_are_a_no() {
             finish_asking(&mut c, &stage);
         }
     }
-    assert_eq!(answered.try_recv(), Ok(false));
+    assert_eq!(answered.try_recv(), Ok(Verdict::No(String::new())));
     assert!(stage.take().join(" ").contains("three times"));
 }
 
@@ -1002,7 +1177,7 @@ fn a_typed_command_is_confirmed_in_writing() {
 }
 
 #[test]
-fn thoughts_and_pictures_are_kept_with_the_chat() {
+fn the_log_and_pictures_are_kept_with_the_chat() {
     let (mut c, _stage, _rx) = setup();
     c.handle(typed("hi"));
     c.end_turn();
@@ -1012,11 +1187,15 @@ fn thoughts_and_pictures_are_kept_with_the_chat() {
         full: "large".into(),
         small: "small".into(),
     }];
-    let thought = Thought {
-        title: "Look".into(),
-        text: "A cat.".into(),
+    let look = Act::new("picture", "Look at your picture", "");
+    c.handle(Input::Act(c.turn, 0, look.clone()));
+    c.handle(Input::Delta(c.turn, "Hm. ".into()));
+    let done = Act {
+        state: ActState::Done,
+        ..look.clone()
     };
-    c.handle(Input::Thoughts(c.turn, vec![thought.clone()]));
+    c.handle(Input::Act(c.turn, 0, done.clone()));
+    c.handle(Input::Act(c.turn, 1, look.clone()));
     c.handle(Input::Delta(c.turn, "A cat.".into()));
     c.complete = true;
     c.finish_if_done();
@@ -1025,10 +1204,16 @@ fn thoughts_and_pictures_are_kept_with_the_chat() {
         panic!("nothing was saved");
     };
     assert_eq!(request.pictures, ["small"]);
-    assert_eq!(answer.thoughts, [thought]);
+    // The second one began after four letters, and was never finished.
+    let cut = Act {
+        state: ActState::Stopped,
+        at: 4,
+        ..look
+    };
+    assert_eq!(answer.acts, [done, cut]);
     assert!(c.history.iter().any(|m| m.text.contains("a picture came")));
     c.end_turn();
-    assert!(c.thoughts.is_empty() && c.pictures.is_empty());
+    assert!(c.acts.is_empty() && c.pictures.is_empty());
 }
 
 fn results(urls: &[&str]) -> Found {
@@ -1036,6 +1221,7 @@ fn results(urls: &[&str]) -> Found {
         title: "T".into(),
         url: url.to_string(),
         text: String::new(),
+        ..Default::default()
     };
     Found::results("bikes", &urls.iter().map(source).collect::<Vec<_>>())
 }
@@ -1143,6 +1329,8 @@ fn the_beginning_of_the_instructions_stays_the_same() {
             places: &["Uni".into()],
             chosen_place: false,
             attached: &[],
+            made: &[],
+            page: None,
             memories: &[],
             services: &[],
             rang: &[],
@@ -1203,6 +1391,8 @@ fn the_model_knows_the_user_and_the_chosen_folder() {
             places: &["Uni".into()],
             chosen_place,
             attached: &[],
+            made: &[],
+            page: None,
             memories: &[],
             services: &[],
             rang: &[],
@@ -1373,6 +1563,8 @@ fn the_model_knows_about_a_selection_and_the_calendar() {
             places: &[],
             chosen_place: false,
             attached: &[],
+            made: &[],
+            page: None,
             memories: &[],
             services: &[],
             rang: &[],
@@ -1382,4 +1574,147 @@ fn the_model_knows_about_a_selection_and_the_calendar() {
     assert!(text.contains("selected text in Word") && text.contains("save_event"));
     let text = about(false, None);
     assert!(!text.contains("<<<") && text.contains("switched off these plugins: Calendar."));
+}
+
+/// The messages that wait, as the window shows them.
+fn waiting(c: &Conversation<Stage>) -> Vec<(String, bool)> {
+    let soon = c.added.lock().unwrap();
+    let soon = soon.iter().map(|q| (q.written.text.clone(), true));
+    let later = c.queue.iter().map(|q| (q.written.text.clone(), false));
+    soon.chain(later).collect()
+}
+
+fn later(c: &mut Conversation<Stage>, text: &str) {
+    let text = text.into();
+    c.handle(Input::Typed(Written {
+        text,
+        ..Default::default()
+    }));
+}
+
+/// In the middle of answering a typed request, as if a model were there.
+fn writing(c: &mut Conversation<Stage>, request: &str) {
+    c.handle(Input::Stop);
+    (c.typed, c.aloud, c.state) = (true, false, State::Thinking);
+    c.request = request.into();
+    c.show_request();
+    c.working = true;
+}
+
+#[test]
+fn a_message_waits_its_turn_or_joins_the_job() {
+    let (mut c, stage, _rx) = setup();
+    writing(&mut c, "first");
+    later(&mut c, "second");
+    later(&mut c, "third");
+    later(&mut c, "fourth");
+    c.handle(Input::Now(2));
+    c.handle(Input::Unsend(3));
+    let item = |text: &str, soon| (text.to_owned(), soon);
+    assert_eq!(waiting(&c), [item("third", true), item("second", false)]);
+    assert!(!stage.take().contains(&"request second".to_owned()));
+
+    // The job ends before it has heard of the third, which then comes first.
+    c.handle(Input::Delta(c.turn, "Done.".into()));
+    let done = Reply::Said(Outcome::Answered("test".into()));
+    c.handle(Input::Answered(c.turn, done));
+    assert!(stage.take().contains(&"request third".to_owned()));
+    // Without a model nothing else would work either, so that one waits.
+    assert_eq!(waiting(&c), [item("second", false)]);
+    c.handle(Input::Now(1));
+    assert!(stage.take().contains(&"request second".to_owned()));
+    assert!(c.queue.is_empty());
+}
+
+#[test]
+fn stopping_keeps_what_waits_in_its_chat() {
+    let (mut c, stage, _rx) = setup();
+    writing(&mut c, "first");
+    later(&mut c, "second");
+    c.handle(Input::Now(1));
+    let job = c.added.clone();
+    c.handle(Input::Stop);
+    assert!(job.lock().unwrap().is_empty());
+    assert_eq!(waiting(&c), [("second".to_owned(), false)]);
+    assert!(!stage.take().contains(&"request second".to_owned()));
+    let chat = c.chat;
+    c.handle(Input::Open(None));
+    c.go_on();
+    assert_eq!(c.queue.len(), 1, "it belongs to another chat");
+    c.handle(Input::Open(chat));
+    c.handle(Input::Deleted(chat.unwrap()));
+    assert!(c.queue.is_empty());
+}
+
+#[test]
+fn an_earlier_message_can_be_written_again() {
+    let (mut c, stage, _rx) = setup();
+    for (ask, say) in [("one", "1"), ("two", "2"), ("three", "3")] {
+        writing(&mut c, ask);
+        c.handle(Input::Delta(c.turn, say.into()));
+        let done = Reply::Said(Outcome::Answered("test".into()));
+        c.handle(Input::Answered(c.turn, done));
+    }
+    assert_eq!(c.history.len(), 6);
+    c.handle(Input::Typed(Written {
+        text: "zwei".into(),
+        from: Some(1),
+        ..Default::default()
+    }));
+    assert!(stage.take().contains(&"request zwei".to_owned()));
+    let texts: Vec<_> = c.saved().into_iter().map(|m| m.text).collect();
+    assert_eq!(texts, ["one", "1", "zwei"]);
+    assert_eq!(c.history.len(), 2);
+}
+
+#[test]
+fn an_answer_can_hold_for_the_chat_or_say_what_to_do_instead() {
+    let (mut c, _stage, _rx) = setup();
+    c.handle(typed("write it"));
+    let mut pose = |always: &str, click: bool| {
+        let (answer, answered) = channel();
+        let question = Question {
+            always: always.into(),
+            click,
+            ..Default::default()
+        };
+        c.handle(Input::Ask(c.turn, question, answer));
+        (c.questions, answered)
+    };
+    let (first, one) = pose("changing notes", false);
+    let (second, two) = pose("", false);
+    let (third, three) = pose("", true);
+    let _ = (first, one, second);
+    // Only the last one is open. A key does not count for it, but a click does.
+    c.handle(Input::Decide(third, Verdict::Once, true));
+    assert!(three.try_recv().is_err());
+    c.handle(Input::Decide(third, Verdict::Always, false));
+    assert_eq!(three.try_recv(), Ok(Verdict::Once), "never for the chat");
+    assert!(two.try_recv().is_err());
+
+    let (answer, answered) = channel();
+    let question = Question {
+        always: "changing notes".into(),
+        ..Default::default()
+    };
+    c.handle(Input::Ask(c.turn, question.clone(), answer));
+    c.handle(Input::Decide(c.questions, Verdict::Always, true));
+    assert_eq!(answered.try_recv(), Ok(Verdict::Always));
+    let (answer, answered) = channel();
+    c.handle(Input::Ask(c.turn, question, answer));
+    c.handle(Input::Decide(c.questions, Verdict::No("b.md".into()), true));
+    assert_eq!(answered.try_recv(), Ok(Verdict::No("b.md".into())));
+}
+
+/// A provider that cannot be reached, for tests that only need to have one.
+fn nobody() -> eden_brain::Provider {
+    eden_brain::Provider {
+        name: "A".into(),
+        url: "http://127.0.0.1:9/v1".into(),
+        model: "m".into(),
+        key: None,
+        extra: Default::default(),
+        plain_tool_results: false,
+        sees: false,
+    }
 }

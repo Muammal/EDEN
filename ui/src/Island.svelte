@@ -1,8 +1,7 @@
 <script lang="ts">
-  // The dark capsule at the top: what Eden is doing, and the place where it
-  // asks. It grows when needed and shrinks by itself.
+  // The dark capsule at the top: what Eden is doing, and the way back to a
+  // question. It grows when needed and shrinks by itself.
   import { onMount } from "svelte";
-  import Approval from "./Approval.svelte";
   import { eden, sunState } from "./eden.svelte";
   import Found from "./Found.svelte";
   import Sun from "./Sun.svelte";
@@ -12,7 +11,7 @@
 
   const bars = [40, 75, 100, 55, 90, 65, 100, 45, 70];
   const label = $derived(
-    eden.look === "listening" ? "" : eden.look === "muted" ? "Muted" : eden.look === "problem" ? eden.status
+    eden.ask ? "Needs you" : eden.look === "listening" ? "" : eden.look === "muted" ? "Muted" : eden.look === "problem" ? eden.status
       : eden.step || (eden.look === "asking" ? "Needs you" : eden.look === "speaking" || eden.answer ? "Answering" : eden.look === "thinking" || eden.answer === "" ? "Thinking" : ""),
   );
 
@@ -47,12 +46,14 @@
 <div class="island">
   <div class="shell" bind:this={shell}>
     <div class={["inside", { opened: eden.open && !eden.ask }]} bind:this={inside}>
-      {#if eden.ask}
-        {#key eden.ask.id}<Approval id={eden.ask.id} question={eden.ask.question} number={eden.ask.number} />{/key}
+      {#if eden.ask && eden.view !== "chat"}
+        <button class="row" onclick={() => (eden.view = "chat")}>
+          <Sun state="waiting" /><span class="label">Needs you. Go to the chat</span>
+        </button>
       {:else}
         <div class={["row", { alone: !eden.open && !label && eden.look !== "listening" }]} role="status">
           <Sun state={sunState()} level={eden.level} />
-          {#if eden.look === "listening"}
+          {#if eden.look === "listening" && !eden.ask}
             <span class="wave" style:--level={eden.level} aria-label="Listening">
               {#each bars as height}<i style:height="{height}%"></i>{/each}
             </span>
@@ -86,7 +87,7 @@
     position: relative;
     overflow: hidden;
     border-radius: 26px;
-    background: light-dark(var(--eden-color-night), var(--eden-color-charcoal));
+    background: var(--panel);
     color: var(--eden-color-light);
     transition: width var(--eden-morph) var(--eden-ease), height var(--eden-morph) var(--eden-ease), border-radius var(--eden-morph);
   }
@@ -101,7 +102,7 @@
   .about { font-weight: var(--eden-weight-label); }
   .about::first-letter { text-transform: uppercase; }
   .close { display: grid; place-items: center; width: 36px; height: 36px; padding: 0; margin: 0 -14px 0 auto; border-radius: 50%; flex: none; }
-  .close:hover { background: light-dark(var(--eden-color-charcoal), var(--eden-color-night)); }
+  .close:hover { background: var(--on-panel); }
   .close:focus-visible { outline-color: var(--eden-color-gold); }
   .close svg { width: 20px; }
   .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

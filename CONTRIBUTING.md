@@ -55,6 +55,7 @@ Needs [NSIS](https://nsis.sourceforge.io) in `EdenData/setup/nsis`, and NOCA in 
   process that only exists while they are needed
 - `crates/brain`: language models with fallback, on the internet and in Ollama
 - `crates/web`: web search, pictures, research, models on Hugging Face, page reading, weather (Open-Meteo, for non-commercial use)
+- `crates/papers`: Word, Excel, PowerPoint and PDF files out of Markdown
 - `crates/connect`: the Model Context Protocol in both directions, and signing in to services
 - `crates/hands`: apps, files, added folders, volume, media keys, open windows, the window in
   front and a picture of it, finding a button by its name, and running NOCA

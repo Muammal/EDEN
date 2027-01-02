@@ -59,12 +59,12 @@
     padding: 6px;
     border: 2px solid var(--eden-color-honey);
     border-radius: 18px;
-    background: var(--eden-color-charcoal);
+    background: var(--dark-surface);
     color: var(--eden-color-light);
   }
   .wide { width: min(320px, 100% - 16px); }
   .menu :global(button) { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 40px; padding: 0 12px; border-radius: 12px; text-align: left; }
-  .menu :global(button:is(:hover, :focus-visible)) { background: var(--eden-color-night); }
+  .menu :global(button:is(:hover, :focus-visible)) { background: var(--dark-bg); }
   .menu :global(button:focus-visible) { outline-color: var(--eden-color-gold); outline-offset: -3px; }
   .menu :global(button.sure) { background: var(--eden-color-gold); color: var(--eden-color-night); font-weight: var(--eden-weight-label); }
   .menu :global(button span) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

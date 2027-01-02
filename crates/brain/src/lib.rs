@@ -5,7 +5,8 @@ pub mod offline;
 pub mod text;
 
 use serde_json::{json, Map, Value};
-use std::collections::HashMap;
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io::{BufRead, BufReader};
 use std::sync::Mutex;
@@ -44,6 +45,10 @@ pub trait Toolbox {
     fn waiting(&self) {}
     /// A model on this computer is about to be asked, which takes its time.
     fn offline(&self) {}
+    /// What the user has written since the model was asked.
+    fn added(&self) -> Vec<String> {
+        Vec::new()
+    }
     /// How often the model may ask for tools before it has to answer.
     fn rounds(&self) -> usize {
         TOOL_ROUNDS
@@ -80,6 +85,8 @@ struct Step {
     name: String,
     arguments: String,
     result: String,
+    /// It is no tool: the user has written `result` in the meantime.
+    from_user: bool,
 }
 
 /// After this many rounds of tools the model has to answer with what it has.
@@ -162,6 +169,10 @@ pub enum Outcome {
 
 /// How long a provider is left alone after a failure.
 const REST_UNREACHABLE: Duration = Duration::from_secs(20);
+/// Before a provider that did not answer is asked once more.
+const AGAIN: Duration = Duration::from_millis(400);
+/// One that took longer than this to fail is not asked again.
+const QUICK: Duration = Duration::from_secs(10);
 const REST_LIMIT: Duration = Duration::from_secs(30);
 const REST_REJECTED: Duration = Duration::from_secs(600);
 const REST_MAX: Duration = Duration::from_secs(3600);
@@ -281,6 +292,13 @@ impl Brain {
                 };
                 steps.push(Step { result, ..call });
             }
+            steps.extend(tools.added().into_iter().map(|result| Step {
+                id: String::new(),
+                name: String::new(),
+                arguments: String::new(),
+                result,
+                from_user: true,
+            }));
         }
     }
 
@@ -348,6 +366,17 @@ impl Brain {
             .min()
     }
 
+    /// Is every provider resting? Then one that could not be reached is better
+    /// than none: the connection may be back.
+    fn nobody_else(&self) -> bool {
+        let resting = self.resting.lock().unwrap();
+        let rests = |p: &Provider| {
+            let until = resting.get(&p.name).map(|(until, _)| *until);
+            until.is_some_and(|until| Instant::now() < until)
+        };
+        self.providers.iter().all(rests)
+    }
+
     /// Gets one response from the first provider that can give one.
     fn ask_anyone(
         &self,
@@ -359,11 +388,15 @@ impl Brain {
         on_text: &mut dyn FnMut(&str),
     ) -> Result<(String, Vec<Step>), Outcome> {
         let mut failures = Vec::new();
+        // The same computer is not asked again and again.
+        let mut silent = HashSet::new();
+        let rested = self.nobody_else();
         let blind = messages.iter().all(|m| m.pictures.is_empty());
         for provider in self.providers.iter().filter(|p| blind || p.sees) {
             let name = provider.name.clone();
             if let Some((until, why)) = self.resting.lock().unwrap().get(&name) {
-                if Instant::now() < *until {
+                let short = rested && *why == Failure::Unreachable;
+                if Instant::now() < *until && !short {
                     failures.push((name, why.clone()));
                     continue;
                 }
@@ -371,7 +404,7 @@ impl Brain {
             if let Some(tools) = tools.filter(|_| provider.key.is_none()) {
                 tools.offline();
             }
-            let mut said_something = false;
+            let said_something = Cell::new(false);
             let count = |headers: &HeaderMap| {
                 if let Some(counter) = self.counter.as_ref().filter(|_| provider.key.is_some()) {
                     counter(used(provider, headers));
@@ -386,23 +419,37 @@ impl Brain {
                     &count,
                     cancelled,
                     &mut |text| {
-                        said_something = true;
+                        said_something.set(true);
                         on_text(text);
                     },
                 )
             };
+            let started = Instant::now();
             let mut result = attempt(tools);
             // Some models have no tools, and some now and then write a broken call.
             if matches!(result, Err((Failure::BadToolCall, _))) {
                 result = attempt(None);
             }
+            let host = provider.url.split('/').nth(2).unwrap_or_default();
+            let again = match &result {
+                // Most connections that fail work a moment later.
+                Err((Failure::Unreachable, _)) => {
+                    silent.insert(host.to_owned()) && started.elapsed() < QUICK
+                }
+                // Now and then a model says nothing at all.
+                Ok(calls) => calls.is_empty(),
+                Err(_) => false,
+            };
+            if again && !said_something.get() && pause(AGAIN, cancelled) {
+                result = attempt(tools);
+            }
             if cancelled() {
                 return Err(Outcome::Cancelled);
             }
             match result {
-                Ok(calls) if said_something || !calls.is_empty() => return Ok((name, calls)),
+                Ok(calls) if said_something.get() || !calls.is_empty() => return Ok((name, calls)),
                 Ok(_) => failures.push((name, Failure::Other("gave an empty answer".into()))),
-                Err((failure, _)) if said_something => {
+                Err((failure, _)) if said_something.get() => {
                     return Err(Outcome::CutShort(name, failure))
                 }
                 Err((failure, rest)) => {
@@ -525,14 +572,23 @@ fn request(
             json!({ "role": role, "content": parts })
         })
         .collect();
-    if provider.plain_tool_results && !steps.is_empty() {
-        let results: Vec<String> = steps
-            .iter()
-            .map(|s| format!("Result of {}({}):\n{}", s.name, s.arguments, s.result))
-            .collect();
-        all.push(json!({ "role": "user", "content": results.join("\n\n") }));
+    if provider.plain_tool_results {
+        for some in steps.chunk_by(|a, b| a.from_user == b.from_user) {
+            let results: Vec<String> = some
+                .iter()
+                .map(|s| match s.from_user {
+                    true => s.result.clone(),
+                    false => format!("Result of {}({}):\n{}", s.name, s.arguments, s.result),
+                })
+                .collect();
+            all.push(json!({ "role": "user", "content": results.join("\n\n") }));
+        }
     } else {
         for s in steps {
+            if s.from_user {
+                all.push(json!({ "role": "user", "content": s.result }));
+                continue;
+            }
             all.push(json!({ "role": "assistant", "tool_calls": [{
                 "id": s.id,
                 "type": "function",
@@ -756,6 +812,7 @@ fn collect(calls: &mut Vec<Step>, part: &Value) {
             name: String::new(),
             arguments: String::new(),
             result: String::new(),
+            from_user: false,
         });
     }
     let call = &mut calls[index];

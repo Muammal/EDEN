@@ -239,7 +239,7 @@ mod tests {
             println!("{} | {} | {}", p.title, p.credit, p.page);
             println!("   {} bytes", web.picture(&p.file).map_or(0, |f| f.len()));
         }
-        for s in web.search("heat pump running costs").unwrap() {
+        for s in web.search(&"heat pump running costs".into()).unwrap() {
             let size = web.picture_in(&s.url).map(|p| p.len());
             println!("{} {size:?}", s.url);
         }

@@ -1,11 +1,12 @@
 //! Saved chats, in one SQLite file on this computer.
 
 use crate::clock::now;
+use crate::log::{Act, State};
 use anyhow::{ensure, Result};
 use eden_web::Source;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 const TITLE_CHARS: usize = 60;
@@ -39,9 +40,37 @@ pub struct Saved {
     /// Small versions of the pictures that came with a request.
     #[serde(default)]
     pub pictures: Vec<String>,
-    /// How Eden got to the answer.
+    /// What Eden did on the way to the answer.
     #[serde(default)]
+    pub acts: Vec<Act>,
+    /// The same from an older Eden, which only kept its thoughts. They become
+    /// acts as soon as the message is saved or read.
+    #[serde(default, skip_serializing)]
     pub thoughts: Vec<Thought>,
+}
+
+impl Saved {
+    fn all_acts(&self) -> Vec<Act> {
+        let old = self.thoughts.iter().map(|t| Act {
+            kind: "think".into(),
+            title: t.title.clone(),
+            detail: t.text.clone(),
+            state: State::Done,
+            ..Act::default()
+        });
+        old.chain(self.acts.iter().cloned()).collect()
+    }
+}
+
+/// A change to a file that can be undone.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FileChange {
+    pub path: PathBuf,
+    /// The copy of what was there before, or `None` if the file was new.
+    pub before: Option<PathBuf>,
+    /// Tells whether somebody has changed the file since then.
+    pub mark: String,
+    pub undone: bool,
 }
 
 /// One step on the way to an answer.
@@ -94,6 +123,16 @@ const DEEDS: i64 = 2000;
 
 pub struct Store(Mutex<Connection>);
 
+/// What a chat that begins with this message is called.
+fn title_of(first: &str) -> String {
+    let line = first.lines().next().unwrap_or_default().trim();
+    let mut title: String = line.chars().take(TITLE_CHARS).collect();
+    if title.len() < line.len() {
+        title.push('…');
+    }
+    title
+}
+
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         Self::prepare(Connection::open(path)?)
@@ -126,7 +165,16 @@ impl Store {
                  text TEXT NOT NULL,
                  sources TEXT NOT NULL,
                  pictures TEXT NOT NULL DEFAULT '[]',
-                 thoughts TEXT NOT NULL DEFAULT '[]'
+                 thoughts TEXT NOT NULL DEFAULT '[]',
+                 acts TEXT NOT NULL DEFAULT '[]'
+             );
+             CREATE TABLE IF NOT EXISTS changes (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 chat INTEGER REFERENCES chats(id) ON DELETE CASCADE,
+                 path TEXT NOT NULL,
+                 before TEXT,
+                 mark TEXT NOT NULL,
+                 undone INTEGER NOT NULL DEFAULT 0
              );
              CREATE TABLE IF NOT EXISTS deeds (
                  id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -136,11 +184,12 @@ impl Store {
              );
              CREATE INDEX IF NOT EXISTS messages_by_chat ON messages(chat);",
         )?;
-        // Chats from before Eden could see, think in steps, pin and sort. `place`
+        // Chats from before Eden could see, think in steps, keep a log, pin and sort. `place`
         // is the folder on the computer that a chat is about.
         for (table, column, kind) in [
             ("messages", "pictures", "TEXT NOT NULL DEFAULT '[]'"),
             ("messages", "thoughts", "TEXT NOT NULL DEFAULT '[]'"),
+            ("messages", "acts", "TEXT NOT NULL DEFAULT '[]'"),
             ("chats", "pinned", "INTEGER NOT NULL DEFAULT 0"),
             ("chats", "place", "TEXT"),
             (
@@ -167,17 +216,26 @@ impl Store {
 
     /// Starts a chat, named after its first message.
     pub fn create(&self, first: &str) -> Result<i64> {
-        let line = first.lines().next().unwrap_or_default().trim();
-        let mut title: String = line.chars().take(TITLE_CHARS).collect();
-        if title.len() < line.len() {
-            title.push('…');
-        }
         let db = self.db();
         db.execute(
             "INSERT INTO chats (title, updated) VALUES (?1, ?2)",
-            params![title, now()],
+            params![title_of(first), now()],
         )?;
         Ok(db.last_insert_rowid())
+    }
+
+    /// Takes the user's last message back, because the user is still saying it.
+    /// A chat that only consists of it gets its name from the `whole` message.
+    pub fn take_back(&self, chat: i64, whole: &str) -> Result<()> {
+        let mine = self.messages(chat)?.iter().filter(|m| m.mine).count();
+        let Some(last) = mine.checked_sub(1) else {
+            return Ok(());
+        };
+        self.cut(chat, last)?;
+        if last == 0 {
+            self.rename(chat, &title_of(whole))?;
+        }
+        Ok(())
     }
 
     pub fn add(&self, chat: i64, message: &Saved) -> Result<()> {
@@ -192,8 +250,10 @@ impl Store {
 
     pub fn messages(&self, chat: i64) -> Result<Vec<Saved>> {
         let db = self.db();
-        let mut query =
-            db.prepare("SELECT mine, text, sources, pictures, thoughts FROM messages WHERE chat = ?1 ORDER BY id")?;
+        let mut query = db.prepare(
+            "SELECT mine, text, sources, pictures, thoughts, acts FROM messages
+             WHERE chat = ?1 ORDER BY id",
+        )?;
         let rows = query.query_map([chat], |row| {
             Ok(Saved {
                 mine: row.get(0)?,
@@ -201,9 +261,102 @@ impl Store {
                 sources: serde_json::from_str(&row.get::<_, String>(2)?).unwrap_or_default(),
                 pictures: serde_json::from_str(&row.get::<_, String>(3)?).unwrap_or_default(),
                 thoughts: serde_json::from_str(&row.get::<_, String>(4)?).unwrap_or_default(),
+                acts: serde_json::from_str(&row.get::<_, String>(5)?).unwrap_or_default(),
             })
         })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let mut all = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut undone = db.prepare("SELECT undone FROM changes WHERE id = ?1")?;
+        for m in &mut all {
+            m.acts = m.all_acts();
+            m.thoughts.clear();
+            for act in &mut m.acts {
+                if let Some(id) = act.change {
+                    act.undone = undone.query_row([id], |row| row.get(0)).unwrap_or(false);
+                }
+            }
+        }
+        Ok(all)
+    }
+
+    /// Takes away the user's message number `from` of this chat, counted from 0,
+    /// and everything after it. Returns the changes to files that were made there
+    /// and are still in place, newest first.
+    pub fn cut(&self, chat: i64, from: usize) -> Result<Vec<i64>> {
+        let changes = {
+            let all = self.messages(chat)?;
+            let mut mine = 0;
+            let after = all.iter().skip_while(|m| {
+                mine += usize::from(m.mine);
+                mine <= from
+            });
+            let acts = after.flat_map(|m| &m.acts).filter(|a| !a.undone);
+            let mut changes: Vec<i64> = acts.filter_map(|a| a.change).collect();
+            changes.reverse();
+            changes
+        };
+        self.db().execute(
+            "DELETE FROM messages WHERE chat = ?1 AND id >=
+                 (SELECT id FROM messages WHERE chat = ?1 AND mine ORDER BY id LIMIT 1 OFFSET ?2)",
+            params![chat, from as i64],
+        )?;
+        Ok(changes)
+    }
+
+    pub fn add_change(&self, chat: Option<i64>, change: &FileChange) -> Result<i64> {
+        let text = |path: &Path| path.to_string_lossy().into_owned();
+        let db = self.db();
+        db.execute(
+            "INSERT INTO changes (chat, path, before, mark) VALUES (?1, ?2, ?3, ?4)",
+            params![
+                chat,
+                text(&change.path),
+                change.before.as_deref().map(text),
+                change.mark
+            ],
+        )?;
+        Ok(db.last_insert_rowid())
+    }
+
+    pub fn change(&self, id: i64) -> Result<Option<FileChange>> {
+        let find = "SELECT path, before, mark, undone FROM changes WHERE id = ?1";
+        let found = self.db().query_row(find, [id], |row| {
+            Ok(FileChange {
+                path: row.get::<_, String>(0)?.into(),
+                before: row.get::<_, Option<String>>(1)?.map(PathBuf::from),
+                mark: row.get(2)?,
+                undone: row.get(3)?,
+            })
+        });
+        Ok(found.optional()?)
+    }
+
+    /// How Eden has last left this file in this chat, if it has written it there.
+    pub fn left(&self, chat: Option<i64>, path: &Path) -> Result<Option<String>> {
+        let find = "SELECT mark FROM changes WHERE chat IS ?1 AND path = ?2 AND undone = 0
+            ORDER BY id DESC LIMIT 1";
+        let path = path.to_string_lossy();
+        let found = self
+            .db()
+            .query_row(find, params![chat, path], |row| row.get(0));
+        Ok(found.optional()?)
+    }
+
+    /// The files that Eden has written in a chat, newest last.
+    pub fn written(&self, chat: i64) -> Result<Vec<PathBuf>> {
+        let db = self.db();
+        let mut query = db.prepare(
+            "SELECT path FROM changes WHERE chat = ?1 AND undone = 0 GROUP BY path ORDER BY MAX(id)",
+        )?;
+        let paths = query.query_map([chat], |row| row.get::<_, String>(0))?;
+        Ok(paths
+            .map(|p| p.map(PathBuf::from))
+            .collect::<Result<_, _>>()?)
+    }
+
+    pub fn set_undone(&self, id: i64) -> Result<()> {
+        self.db()
+            .execute("UPDATE changes SET undone = 1 WHERE id = ?1", [id])?;
+        Ok(())
     }
 
     /// Newest first.
@@ -318,7 +471,10 @@ impl Store {
                 )?;
             }
             for m in &chat.messages {
-                insert(&all, id, m)?;
+                let mut m = m.clone();
+                // The numbers of these belong to the files on another computer.
+                m.acts.iter_mut().for_each(|act| act.change = None);
+                insert(&all, id, &m)?;
             }
             added += 1;
         }
@@ -478,7 +634,7 @@ fn folder(db: &Connection, name: &str) -> Result<i64> {
 
 fn insert(db: &Connection, chat: i64, m: &Saved) -> Result<()> {
     db.execute(
-        "INSERT INTO messages (chat, mine, text, sources, pictures, thoughts)
+        "INSERT INTO messages (chat, mine, text, sources, pictures, acts)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         params![
             chat,
@@ -486,7 +642,7 @@ fn insert(db: &Connection, chat: i64, m: &Saved) -> Result<()> {
             m.text,
             serde_json::to_string(&m.sources)?,
             serde_json::to_string(&m.pictures)?,
-            serde_json::to_string(&m.thoughts)?,
+            serde_json::to_string(&m.all_acts())?,
         ],
     )?;
     Ok(())
@@ -559,7 +715,11 @@ mod tests {
         store.add(1, &new).unwrap();
         let all = store.messages(1).unwrap();
         assert_eq!((all[0].text.as_str(), all[0].mine), ("Hi", true));
-        assert_eq!(all[1], new);
+        let act = &all[1].acts[0];
+        assert_eq!(
+            (act.title.as_str(), act.detail.as_str()),
+            ("Plan", "Greet.")
+        );
         assert!(!store.chats().unwrap()[0].pinned);
         store.pin(1, true).unwrap();
         assert!(store.chats().unwrap()[0].pinned);
@@ -570,6 +730,66 @@ mod tests {
         store.move_chat(1, Some(folder)).unwrap();
         store.delete_folder(folder).unwrap();
         assert_eq!(store.chats().unwrap()[0].folder, None);
+    }
+
+    #[test]
+    fn a_chat_can_go_back_to_an_earlier_message() {
+        let store = Store::in_memory().unwrap();
+        let chat = store.create("One").unwrap();
+        let change = |path: &str| {
+            let change = FileChange {
+                path: path.into(),
+                before: None,
+                mark: "m".into(),
+                undone: false,
+            };
+            store.add_change(Some(chat), &change).unwrap()
+        };
+        let (a, b, c) = (change("a"), change("b"), change("c"));
+        let acts = |ids: &[i64]| {
+            let act = |id: &i64| Act {
+                change: Some(*id),
+                ..Act::default()
+            };
+            ids.iter().map(act).collect::<Vec<_>>()
+        };
+        for (mine, text, ids) in [
+            (true, "One", vec![]),
+            (false, "1", vec![a]),
+            (true, "Two", vec![]),
+            (true, "Three", vec![]),
+            (false, "3", vec![b, c]),
+        ] {
+            let message = Saved {
+                mine,
+                text: text.into(),
+                acts: acts(&ids),
+                ..Default::default()
+            };
+            store.add(chat, &message).unwrap();
+        }
+        store.set_undone(c).unwrap();
+        assert!(store.change(c).unwrap().unwrap().undone);
+        assert!(store.messages(chat).unwrap()[4].acts[1].undone);
+        // A copy in another Eden knows nothing about the files here.
+        let other = Store::in_memory().unwrap();
+        other.add_copies(&store.copy_all().unwrap()).unwrap();
+        let there = other.chats().unwrap()[0].id;
+        let there = other.messages(there).unwrap();
+        assert!(there
+            .iter()
+            .flat_map(|m| &m.acts)
+            .all(|a| a.change.is_none()));
+
+        assert!(store.cut(chat, 9).unwrap().is_empty());
+        assert_eq!(store.messages(chat).unwrap().len(), 5);
+        assert_eq!(store.cut(chat, 1).unwrap(), [b]);
+        let left: Vec<_> = store.messages(chat).unwrap();
+        assert_eq!(left.len(), 2);
+        assert_eq!(store.cut(chat, 0).unwrap(), [a]);
+        assert!(store.messages(chat).unwrap().is_empty());
+        store.delete(chat).unwrap();
+        assert_eq!(store.change(a).unwrap(), None);
     }
 
     #[test]
@@ -653,6 +873,7 @@ mod tests {
             title: "T".into(),
             url: "https://a.example/".into(),
             text: "x".into(),
+            date: "2026-12-31".into(),
         };
         let mine = Saved {
             mine: true,

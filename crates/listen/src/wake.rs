@@ -7,8 +7,19 @@ use std::path::Path;
 const MODEL: &str = "sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01";
 
 /// "Hey Eden" as the model may hear it, split into the model's own tokens: "hey
-/// eden", and "hey eaten" and "hey den" for people who say it quickly.
-pub const SPELLINGS: &[&str] = &["▁HE Y ▁ ED EN", "▁HE Y ▁E ATE N", "▁HE Y D EN"];
+/// eden", and "hey eaten" and "hey den" for people who say it quickly. The same
+/// for other ways to call somebody.
+pub const SPELLINGS: &[&str] = &[
+    "▁HE Y ▁ ED EN",
+    "▁HE Y ▁E ATE N",
+    "▁HE Y D EN",
+    "▁HI ▁ ED EN",
+    "▁HI ▁E ATE N",
+    "▁OKAY ▁ ED EN",
+    "▁OKAY ▁E ATE N",
+    "▁HE LL O ▁ ED EN",
+    "▁HE LL O ▁E ATE N",
+];
 
 pub struct WakeWord {
     // Declared before `spotter` so it is dropped first.

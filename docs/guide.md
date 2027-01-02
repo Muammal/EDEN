@@ -8,10 +8,16 @@ Everything Eden can do, and how. What leaves your computer and what Eden asks ab
 - [Commands without the language model](#commands-without-the-language-model)
 - [Show me where](#show-me-where)
 - [Chats](#chats)
+- [What Eden did](#what-eden-did)
+- [When Eden asks](#when-eden-asks)
+- [Keys, commands and mentions](#keys-commands-and-mentions)
+- [Browser](#browser)
+- [Documents](#documents)
 - [Help with selected text](#help-with-selected-text)
 - [Plugins](#plugins)
 - [Calendar and briefing](#calendar-and-briefing)
 - [Notes and focus timer](#notes-and-focus-timer)
+- [Customize](#customize)
 - [Connectors](#connectors)
 - [Eden in Claude](#eden-in-claude)
 - [Settings](#settings)
@@ -23,10 +29,13 @@ Everything Eden can do, and how. What leaves your computer and what Eden asks ab
 
 ## Talking to Eden
 
-Say "Hey Eden", or hold Ctrl+Win+H, and speak. After a reply you can answer without the
-wake word. Say "stop", "stop listening" or "that's all" and Eden stops talking and listening
+Say "Hey Eden", or hold Ctrl+Win+H, and speak. "Hi Eden", "Hello Eden" and "Okay Eden" work too.
+After a reply you can answer without the wake word. Say "stop", "stop listening" or "that's all" and Eden stops talking and listening
 until you call it again. If it hears nothing for 10 seconds, it stops by itself. "Settings"
 changes that time, or has Eden listen only when called.
+You can pause in a request: what you say in the next three seconds still belongs to it. And you
+can talk while Eden does. It stops to listen, and goes on from the same sentence if that was only a
+noise. If Eden did not understand you, it keeps listening, so just say it again.
 Ctrl+Win+Shift+H mutes it, which closes the microphone. A small sun at the top of
 the screen shows when it is listening, thinking or speaking. It hides while Eden's own
 window is in front.
@@ -66,6 +75,74 @@ folder" in their menu. Deleting a chat folder keeps its chats.
 **Search chats** in the side bar finds a chat by the words in it, and opens it at that place.
 It works without the internet and costs no request.
 
+**Edit**, under a message of yours, takes you back to it: change the text, send it, and the chat
+goes on from there. What came after it is deleted. If Eden changed files since then, you can
+have those changes undone too.
+
+You can write while Eden works. The message waits above the box until Eden is done, or click
+**Send now** and Eden reads it after the step it is doing. When you stop Eden, waiting
+messages are kept but not sent.
+
+## What Eden did
+
+Each thing Eden does on the way to an answer is a line in the chat, such as "Searched the web"
+or "Read 3 files", with the time it took. Click a line to see what was found or read. A changed
+file shows the old and the new lines, and **Undo** puts the old version back, as long as nobody
+has changed the file since. The lines are saved with the chat.
+
+## When Eden asks
+
+A question from Eden appears in the chat, where the work stopped, with all that would happen.
+Click an answer, or press its number:
+
+- **1** allows it this once.
+- **2** allows the same kind of thing for the rest of the chat, for example changing notes in one
+  folder. This is only offered where little can go wrong.
+- **3** says no, and lets you write what Eden should do instead.
+
+What may send, pay for or delete something needs a click each time.
+
+For bigger jobs, choose **Plan** under the message box. Eden shows you the steps first, waits for
+your OK, and ticks them off as it goes.
+
+## Keys, commands and mentions
+
+| In the message box | |
+|---|---|
+| `Enter` | sends, and `Shift`+`Enter` begins a new line |
+| `↑` in the empty box | brings back your earlier messages |
+| `Esc` | stops Eden |
+| `/` at the beginning | commands: `/plan`, `/research`, `/browse`, `/browser`, `/think`, `/remind`, `/note`, `/files`, `/model`, `/undo`, `/clear`, and your skills, such as `/quiz-me` |
+| `@` | points at a note, a day, or a file in the added folders or in the folder of this chat |
+
+## Browser
+
+The button at the top right of a chat, or `/browser`, opens a browser beside it. Type an address or a
+few words to search for. Links in a chat open there too; with `Ctrl` they open in your usual browser. Drag the
+line between the two to change their widths.
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="images/browser-dark.webp"><img src="images/browser-light.webp" alt="A web page beside the chat, with a gold frame while Eden works on it" width="640"></picture>
+
+Eden can use it as well. "Open wikipedia.org and look up tides" or "What does this page say about prices?"
+are enough. While Eden works, the page has a gold frame, and a ring shows what it is about to click. **Stop** ends it.
+
+- **Ask me first** is the start: Eden asks before it works on a page or reads one you opened.
+- **Full access** lets it do that without asking, until you open another chat.
+
+Paying, sending and deleting need your click in both cases, and passwords and card numbers are always yours to
+type. Some sites do not let programs in, or refuse a sign-in there. The menu with the three dots opens the
+page in your usual browser, and clears history and sign-ins. An open page takes about 200 MB of memory, which you
+get back when you close the browser.
+
+## Documents
+
+Ask for a letter, a report, a table or slides, and Eden makes a **Word**, **Excel**, **PowerPoint** or **PDF** file:
+"make a budget for a trip to Lisbon in Excel", "turn this into slides". It appears in the chat with buttons to open it, to
+show it in its folder and to undo it. "Add a slide about safety" changes it.
+
+Files go to the folder "Eden" in your Documents, or to a work folder if you name one. Excel files have real formulas
+and numbers. Eden makes text, lists, tables and simple slides, but no pictures or charts yet.
+
 ## Help with selected text
 
 Select text in any app and press Ctrl+Win+J. Then say, type or
@@ -73,10 +150,28 @@ click what to do: "make this friendlier", "translate this", "explain this". The 
 appears in the window, where a click puts it in place of the selected text or copies it.
 The text goes to the language model.
 
+## Customize
+
+**Customize** in the menu has everything you can add to Eden or switch off, in three lists: skills,
+plugins and connectors. Click something to see beside the list what it does, an example to try, what
+it can do at once and what needs your OK. **Status** tells when it was last used, how often, what did not work lately,
+and about how much it adds to each request, which matters for the free limits.
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="images/skills-dark.webp"><img src="images/skills-light.webp" alt="The list of skills, and beside it the details of one" width="640"></picture>
+
+| In the lists | |
+|---|---|
+| `↑` `↓` | move, and the details follow |
+| `Space` | switches on or off |
+| `Enter` | goes to the details |
+| `←` `→` | fold and unfold a group |
+| `Ctrl`+`F` | searches. `@on`, `@off`, `@yours` and `@problems` filter, `@sort:name` and `@sort:used` sort |
+| right click, or "⋯" in the details | try it, switch it, copy, edit, delete or disconnect |
+
 ## Plugins
 
-**Plugins**, under "Settings", are what Eden can do, each with a switch: calendar, reminders,
-focus timer, notes and lists, web, weather, money, memory, skills, apps, work folders, sound,
+**Plugins** are what Eden can do, each with a switch: calendar, reminders,
+focus timer, notes and lists, web, browser, weather, money, memory, skills, apps, documents, work folders, sound,
 screen, and working in other apps. What is off leaves the menu, and the language model does not
 hear of it. "Turn off the calendar plugin" works too, and nothing is deleted.
 
@@ -96,7 +191,7 @@ Notes are pages and lists that you and Eden both write in: "add milk to my shopp
 
 ## Connectors
 
-**Connectors**, under "Settings", let Eden use other services through the Model Context
+**Connectors** let Eden use other services through the Model Context
 Protocol (MCP): Gmail and the other Google services, Outlook and OneDrive, Notion, Todoist,
 Linear, Jira, GitHub and more, or any MCP server you add. You sign in on the page of the
 service. Google asks for a client of your own, which is free, and Eden shows how to make it.
@@ -105,17 +200,19 @@ For Outlook and OneDrive, Eden runs an open program that is not by Microsoft
 
 ## Eden in Claude
 
-**Eden in Claude**, on the same page, lets Claude Desktop and Claude Code read and add to your
+**Eden in Claude**, at the end of the same list, lets Claude Desktop and Claude Code read and add to your
 calendar, reminders and notes. It is off until you switch it on, and cannot delete anything.
 
 ## Settings
 
 **Settings** has what Eden should call you, where you live, what it should know about you and
-how long its answers should be, then the theme, text size, sounds and how long Eden listens
-after a reply. Voice, models, API keys and the backup are there too. All of it works at once, without
+how long its answers should be, then the look, text size, sounds and how long Eden listens
+after a reply. Voice, models, API keys and the backup are there too.
+For the **look**, choose light or dark, or follow Windows, and then a base: Eden's own, gray, yellow or, in the dark,
+black. The side bar can match it or stay dark. Buttons stay yellow in all of them. All of it works at once, without
 a restart. "API services" also shows how many of the free requests are left today.
 "Local models" lets a model on this computer step in, through [Ollama](https://ollama.com), when there is no
-connection or no free request left. That is off at first, because such a model needs several
+connection or no free request left. Eden starts Ollama when it needs it. This is off at first, because such a model needs several
 GB of memory while it answers. **Find a model** searches Hugging Face, compares each model
 with the memory, graphics card, free disk space and Ollama version of this computer, and
 suggests the best ones from ten known publishers. One click has Ollama download it; Eden then
@@ -136,9 +233,9 @@ The buttons under the message box choose how Eden answers the next message, exce
 - **Deep research** runs several searches, reads the best pages and follows links, compares
   them and names its sources. "Do some deep research on ..." does the same.
 - **Think** works a question out in steps. So does "think hard about ...".
+- **Plan** shows you the steps of a bigger job before Eden begins.
 
-The steps are numbered tabs above the answer. Open one to see what Eden planned, searched,
-read or checked. Research and thinking use several free requests for one answer, and when the
+Research and thinking use several free requests for one answer, and when the
 limit for a minute is reached, Eden waits and goes on.
 
 ## Work folders
@@ -149,8 +246,10 @@ in them, also Word, Excel, PowerPoint, LibreOffice and PDF files, and writes pla
 ## Skills
 
 A **skill** is a set of instructions for one kind of task, such as a quiz or meeting notes.
-Use one from the page "Skills", switch it on so that Eden picks it by itself, or write your
-own. The ones that come with Eden are in `app/skills`.
+They are on from the start, so Eden picks one by itself when it fits. Only its name and one line
+about it go to the language model with each request, and the instructions when it is used. You can also choose one with
+"Try it" or a command such as `/quiz-me`, copy one of Eden's to change it, or write your own.
+The ones that come with Eden are in `app/skills`.
 
 ## Language models and web search
 
@@ -160,9 +259,14 @@ with a free plan, and five for web search. The button beside the message box cho
 that answers. "Automatic" goes through the free ones, one after another. A paid service only
 answers if you choose it, or if there is no free one. If you choose a model on this computer, no other model takes over.
 
+Ask for news, for "this week", or for what one site says, and Eden searches just that. It reads
+the best pages before it answers, not only the short texts of the search. Small numbers in the answer
+lead to the source of each fact, and **Sources** below it lists them all, with their dates.
+
 No free web search answers all the time, so Eden asks one service after another: those you
 have a key for, then DuckDuckGo, which often refuses programs, then the search that comes
-with a Groq key (with free requests of its own), and at last Wikipedia.
+with a Groq key (with free requests of its own), and at last Wikipedia. News comes from Bing News,
+which needs no key.
 
 ## Working in other apps
 

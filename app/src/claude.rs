@@ -129,7 +129,7 @@ fn call(
         .context("There is no such tool")?;
     ensure!(
         choices.claude,
-        "The user has not allowed this in Eden, on the page Connectors in its settings"
+        "The user has not allowed this in Eden, under Customize, Connectors"
     );
     ensure!(
         choices.on(plugin),

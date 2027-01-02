@@ -2,27 +2,32 @@
   import { onMount, tick, untrack } from "svelte";
   import About from "./About.svelte";
   import Activity from "./Activity.svelte";
+  import Approval from "./Approval.svelte";
+  import Browser from "./Browser.svelte";
   import Calendar from "./Calendar.svelte";
   import Composer from "./Composer.svelte";
-  import Connectors from "./Connectors.svelte";
-  import { connect, eden, openLink, sunState } from "./eden.svelte";
+  import Customize from "./Customize.svelte";
+  import { browse, connect, eden, invoke, openLink, showBrowser, sunState, working, writeAgain } from "./eden.svelte";
   import Folders from "./Folders.svelte";
+  import Icon from "./Icon.svelte";
+  import { WINDOW } from "./icons";
   import Island from "./Island.svelte";
   import Keys from "./Keys.svelte";
+  import { loadLists, tabs } from "./lists.svelte";
   import Local from "./Local.svelte";
   import Memory from "./Memory.svelte";
   import Message from "./Message.svelte";
   import Notes from "./Notes.svelte";
-  import Plugins from "./Plugins.svelte";
   import Reminders from "./Reminders.svelte";
   import Settings from "./Settings.svelte";
   import SettingsTabs, { settings } from "./SettingsTabs.svelte";
   import Sidebar from "./Sidebar.svelte";
-  import Skills from "./Skills.svelte";
   import Sources from "./Sources.svelte";
   import Sun, { remember } from "./Sun.svelte";
   import Voice from "./Voice.svelte";
+  import Waiting from "./Waiting.svelte";
   import Welcome from "./Welcome.svelte";
+  import Working from "./Working.svelte";
 
   let menu = $state(false);
   let thread = $state<HTMLElement>();
@@ -37,7 +42,10 @@
   });
   const sorted = $derived(eden.chatFolders.find((folder) => folder.id === eden.folder)?.name);
 
-  onMount(connect);
+  onMount(() => {
+    connect();
+    loadLists();
+  });
 
   // The sun moves between the home view and the island.
   $effect.pre(() => {
@@ -47,7 +55,7 @@
 
   // Keep the newest text in view, unless the user has scrolled up to read.
   $effect(() => {
-    void [eden.messages.length, eden.answer, eden.thoughts.length, eden.step, eden.notice];
+    void [eden.messages.length, eden.answer, eden.acts.length, eden.step, eden.notice, eden.ask?.id];
     tick().then(() => following && thread?.scrollTo(0, thread.scrollHeight));
   });
   $effect(() => {
@@ -59,16 +67,26 @@
     if (thread) following = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 60;
   }
 
-  // Links open in the user's browser, never inside Eden.
+  function onkeydown(event: KeyboardEvent) {
+    if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || eden.view !== "chat") return;
+    if (eden.edit) eden.edit = null;
+    else if (working() || eden.look === "listening") invoke("stop");
+  }
+
+  const canBrowse = $derived(!eden.choices?.plugins_off.includes("browser"));
+
+  // Links never open in Eden itself. Those in a chat open beside it, and with
+  // Ctrl or the middle button in the user's own browser.
   function onclick(event: MouseEvent) {
     const link = (event.target as Element).closest("a");
     if (!link) return;
     event.preventDefault();
-    openLink(link.href);
+    if (eden.view === "chat" && canBrowse && !event.ctrlKey && event.button === 0) browse(link.href);
+    else openLink(link.href);
   }
 </script>
 
-<svelte:document {onclick} onauxclick={onclick} />
+<svelte:document {onclick} onauxclick={onclick} {onkeydown} />
 
 <div class={["app", { menu }]}>
   <Sidebar close={() => (menu = false)} />
@@ -77,6 +95,9 @@
     <button class="icon burger" aria-label="Show chats" onclick={() => (menu = true)}>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16" /></svg>
     </button>
+    {#if eden.view === "chat" && canBrowse && !eden.browser}
+      <button class="icon browser" aria-label="Open the browser" title="Browser" onclick={showBrowser}><Icon path={WINDOW} /></button>
+    {/if}
     {#if !home && eden.view !== "welcome"}<Island />{/if}
     {#if settings.some((s) => s.page === eden.view)}<SettingsTabs />{/if}
     {#if eden.view === "settings"}
@@ -91,8 +112,8 @@
       <Voice />
     {:else if eden.view === "folders"}
       <Folders />
-    {:else if eden.view === "skills"}
-      <Skills />
+    {:else if tabs.some((t) => t.tab === eden.view)}
+      <Customize />
     {:else if eden.view === "about"}
       <About />
     {:else if eden.view === "welcome"}
@@ -105,10 +126,6 @@
       <Reminders />
     {:else if eden.view === "notes"}
       <Notes />
-    {:else if eden.view === "plugins"}
-      <Plugins />
-    {:else if eden.view === "connectors"}
-      <Connectors />
     {:else if empty}
       <div class="home">
         <div class="sky"><Sun state={sunState()} level={eden.level} rises /></div>
@@ -130,10 +147,15 @@
       <div class="thread" bind:this={thread} {onscroll}>
         <div class="column">
           {#each eden.messages as message, i (i)}
-            <Message {message} last={i === eden.messages.length - 1 && eden.answer === null} found={i === eden.jump} />
+            <Message {message} last={i === eden.messages.length - 1 && eden.answer === null} found={i === eden.jump} again={message.mine && !eden.ask ? () => writeAgain(i) : undefined} />
           {/each}
-          {#if eden.answer || (eden.answer !== null && eden.thoughts.length)}
-            <Message message={{ mine: false, text: eden.answer ?? "", sources: [], pictures: [], thoughts: eden.thoughts }} writing />
+          {#if eden.answer || (eden.answer !== null && eden.acts.length)}
+            <Message message={{ mine: false, text: eden.answer ?? "", sources: eden.sources, pictures: [], acts: eden.acts }} writing />
+          {/if}
+          {#if eden.ask}
+            {#key eden.ask.id}<Approval id={eden.ask.id} question={eden.ask.question} number={eden.ask.number} />{/key}
+          {:else if eden.answer !== null}
+            <Working />
           {/if}
           {#if eden.instead}<p class="instead" role="status">{eden.instead}</p>{/if}
           {#if eden.notice}
@@ -149,12 +171,15 @@
         </div>
       </div>
       <div class="dock">
+        <Waiting />
         <Composer />
       </div>
     {/if}
   </main>
   {#if eden.panel && eden.view === "chat"}
     <Sources sources={eden.panel} />
+  {:else if eden.browser && eden.view === "chat"}
+    <Browser />
   {/if}
 </div>
 
@@ -162,7 +187,8 @@
   .app { display: flex; height: 100%; }
   main { flex: 1; min-width: 0; display: flex; flex-direction: column; position: relative; }
   .burger { display: none; position: absolute; top: 18px; left: 12px; z-index: 1; }
-  .home { margin: auto; width: min(680px, 100% - 48px); padding: 24px 0 36px; }
+  .browser { position: absolute; top: 18px; right: 16px; z-index: 1; }
+  .home { margin: auto; width: min(720px, 100% - 48px); padding: 24px 0 36px; }
   /* The sun rises from behind the edge below it. */
   .sky { overflow: hidden; padding: 12px; margin-bottom: 20px; }
   .sky :global(.sun) { width: min(300px, 40vh); height: min(300px, 40vh); margin: 0 auto; }

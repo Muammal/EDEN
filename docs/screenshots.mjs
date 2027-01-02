@@ -20,20 +20,29 @@ const browser = process.argv[2] ?? "C:/Program Files/Google/Chrome/Application/c
 const source = (file) => readFileSync(join(here, "../app/src", file), "utf8");
 mkdirSync(out, { recursive: true });
 
-// The lists of plugins and connectors are the ones in Eden.
+// The lists of plugins, skills and connectors are the ones in Eden.
 const strings = "\"((?:[^\"\\\\]|\\\\.)*)\"";
 const groups = (file) => Object.fromEntries([...source(file).matchAll(/^const ([A-Z_]+): &str = "(.+)";/gm)].map((m) => [m[1], m[2]]));
-const plugins = [...source("plugins.rs").matchAll(new RegExp(`id: ${strings},\\s+name: ${strings},\\s+group: ([A-Z_]+),\\s+about: ${strings},\\s+example: ${strings},\\s+page: ${strings}`, "g"))].map(([, id, name, group, about, example, page]) => ({ id, name, group: groups("plugins.rs")[group], about, example, page }));
+const plugins = [...source("plugins.rs").matchAll(new RegExp(`id: ${strings},\\s+name: ${strings},\\s+group: ([A-Z_]+),\\s+about: ${strings},\\s+example: ${strings},\\s+page: ${strings},\\s+tools: &\\[([^]*?)\\],\\s+adds: (\\d+)`, "g"))].map(([, id, name, group, about, example, page, tools, adds]) => ({
+  id, name, group: groups("plugins.rs")[group], about, example, page, adds: Number(adds),
+  tools: [...tools.matchAll(new RegExp(`tool\\(${strings}, ${strings}, (\\w+)\\)`, "g"))].map((m) => ({ name: m[2], asks: m[3].toLowerCase() })),
+}));
+const skills = [...source("shelf.rs").matchAll(/include_str!\("\.\.\/skills\/(\w+)\.md"\)/g)].map(([, id]) => {
+  const [head, ...text] = source(`../skills/${id}.md`).split(/\r?\n\r?\n/);
+  const line = (key) => head.match(new RegExp(`^${key}: (.*)$`, "m"))[1].trim();
+  return { id, name: line("name"), group: line("group"), about: line("about"), example: line("example"), on: id !== "error", own: false, adds: 15, brings: Math.ceil(text.join("\n\n").length / 4) };
+});
+skills.unshift({ id: "own-1", name: "Weekly report", group: "Your own", about: "Turns my notes into a report for my team", example: "", on: true, own: true, adds: 14, brings: 90 });
 const connected = { gmail: 14, "google-calendar": 9, notion: 16 };
 const connectors = [...source("connectors.rs").matchAll(new RegExp(`kind\\(\\s+${strings},\\s+${strings},\\s+([A-Z_]+),\\s+${strings},\\s+Way::(\\w+)`, "g"))].map(([, id, name, group, about, way]) => ({
   id, name, group: groups("connectors.rs")[group], about, connected: id in connected, on: id in connected,
   way: { Open: "open", SignIn: "sign_in", Google: "google", Token: "token", Microsoft: "program" }[way],
   tools: Array.from({ length: connected[id] ?? 0 }, (_, i) => [`Tool ${i + 1}`, i % 3 !== 0]),
 }));
-if (plugins.length < 14 || connectors.length < 24) throw new Error(`Only ${plugins.length} plugins and ${connectors.length} connectors were found`);
+if (plugins.length < 14 || skills.length < 13 || connectors.length < 24) throw new Error(`Only ${plugins.length} plugins, ${skills.length} skills and ${connectors.length} connectors were found`);
 
 /** Runs in the page before anything of Eden. */
-function pretend(plugins, connectors) {
+function pretend(plugins, skills, connectors) {
   // It is always the same Wednesday morning.
   const [Real, now] = [Date, new Date(2027, 0, 13, 9, 41).getTime()];
   window.Date = class extends Real {
@@ -50,7 +59,8 @@ function pretend(plugins, connectors) {
     services: [], usage: [], folders: [["Documents", "D:\\Documents"]], can_answer: true, hearing: { level: 0 },
     chat_models: { chosen: "auto", services: [], local: [], ollama: true },
     choices: { name: "Ada", home: "Lisbon", about_me: "", answers: "normal", text_size: 1, island: true, sounds: true, speak_reminders: true, event_minutes: 10, claude: true, plugins_off: ["money"], keep_listening: true, quiet_seconds: 10, briefing: "07:30", check_updates: true },
-    plugins, connectors: { all: connectors, google: true, node: true }, claude_command: "claude mcp add --scope user eden -- \"C:\\Program Files\\Eden\\eden.exe\" --mcp",
+    plugins, skills, habits: { "skill:quiz": { count: 4, last: at(12, 18, 5), problems: [] }, "plugin:calendar": { count: 23, last: at(13, 8, 50), problems: [] } },
+    connectors: { all: connectors, google: true, node: true }, claude_command: "claude mcp add --scope user eden -- \"C:\\Program Files\\Eden\\eden.exe\" --mcp",
     calendars: [{ slot: 1, name: "Work", problem: null }, { slot: 2, name: "Family", problem: null }],
     events: [event("Team", 4, 10, 11, "", "Work"), event("Gym", 5, 18, 19), whole("Talks", 6, 3, "Work"), event("Team", 11, 10, 11, "", "Work"), event("Gym", 12, 18, 19),
       event("Dentist", 13, 11.5, 12, "12 Hill Road"), event("Lunch with Grace", 13, 13, 14, "Café Central"), event("Project review", 13, 16, 17, "Room 4", "Work"), event("Bank", 15, 9, 9.5), whole("Birthday", 16, 1, "Family"),
@@ -92,11 +102,11 @@ const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const js = async (expression) => (await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true })).result?.value;
 await send("Page.enable");
 await send("Runtime.enable");
-const pretending = await send("Page.addScriptToEvaluateOnNewDocument", { source: `if (location.protocol === "http:") (${pretend})(${JSON.stringify(plugins)}, ${JSON.stringify(connectors)})` });
+const pretending = await send("Page.addScriptToEvaluateOnNewDocument", { source: `if (location.protocol === "http:") (${pretend})(${JSON.stringify(plugins)}, ${JSON.stringify(skills)}, ${JSON.stringify(connectors)})` });
 
 const [WIDE, HIGH, SCALE] = [1160, 800, 2];
-async function open(view, scheme = "light") {
-  await send("Emulation.setDeviceMetricsOverride", { width: WIDE, height: HIGH, deviceScaleFactor: SCALE, mobile: false });
+async function open(view, scheme = "light", high = HIGH) {
+  await send("Emulation.setDeviceMetricsOverride", { width: WIDE, height: high, deviceScaleFactor: SCALE, mobile: false });
   await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
   await send("Page.navigate", { url: "about:blank" });
   await send("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/#${view}` });
@@ -172,7 +182,8 @@ async function banner(file, width, height, radius) {
   await draw(file, html, width, height);
 }
 
-const said = (mine, text, more = {}) => ({ mine, text, sources: [], pictures: [], thoughts: [], ...more });
+const said = (mine, text, more = {}) => ({ mine, text, sources: [], pictures: [], acts: [], ...more });
+const act = (kind, title, about, ms = 0, more = {}) => ({ kind, title, about, detail: "-", diff: false, state: "done", ms, at: 0, steps: [], done: 0, change: null, undone: false, ...more });
 const sources = [
   { title: "Heat pump", url: "https://en.wikipedia.org/wiki/Heat_pump", text: "" },
   { title: "Heat Pump Systems", url: "https://www.energy.gov/energysaver/heat-pump-systems", text: "" },
@@ -180,11 +191,12 @@ const sources = [
 ];
 const heat = [
   said(true, "How does a heat pump work, and is it worth it in a cold place?"),
-  said(false, "A heat pump **moves** heat instead of making it, like a fridge that runs backwards.\n\n1. A cold liquid takes up heat outside and turns into gas.\n2. A compressor squeezes the gas, which makes it hot.\n3. The hot gas gives its heat to your home and turns liquid again.\n\nFor each unit of electricity you get about **three to four units of heat**. That falls when it is very cold outside, but models for cold climates still work well below freezing. Good insulation matters more than the model.", {
-    sources, thoughts: [{ title: "Plan", text: "" }, { title: "Search", text: "" }, { title: "Compare", text: "" }, { title: "Check", text: "" }],
+  said(false, "A heat pump **moves** heat instead of making it, like a fridge that runs backwards [1].\n\n1. A cold liquid takes up heat outside and turns into gas.\n2. A compressor squeezes the gas, which makes it hot.\n3. The hot gas gives its heat to your home and turns liquid again.\n\nFor each unit of electricity you get about **three to four units of heat** [3]. That falls when it is very cold outside, but models for cold climates still work well below freezing [2]. Good insulation matters more than the model.", {
+    sources, acts: [act("web", "Search the web", "heat pump cold climate efficiency", 1400), ...sources.map((s) => act("web", "Read", s.url, 700))],
   }),
 ];
-const opened = (id, messages) => ({ kind: "opened", id, messages, answer: null, sources: [], thoughts: [], place: null });
+const library = `<div style="position:absolute;inset:4px;text-align:left;box-sizing:border-box;padding:36px;background:#fff;color:#1d2a3a;font:17px/1.6 Georgia,serif"><b style="font-size:32px">Hill Road Library</b><p style="margin:10px 0 26px">Quiet desks, warm rooms and 40,000 books.</p><b style="font-size:21px">Opening hours</b><p style="margin:6px 0 26px">Monday to Friday 8:00 to 20:00<br>Saturday 10:00 to 16:00<br>Sunday closed</p><b style="font-size:21px">Reserve a desk</b><div style="display:flex;gap:14px;margin-top:16px;font-family:Arial,sans-serif;font-size:15px">${["Thursday", "Friday", "Saturday"].map((day, i) => `<span style="padding:10px 18px;border:1px solid #1d2a3a;border-radius:4px${i === 2 ? ";outline:4px solid #F9C106;outline-offset:4px;box-shadow:0 0 0 10px #12110A" : ""}">${day}</span>`).join("")}</div></div>`;
+const opened = (id, messages) => ({ kind: "opened", id, messages, answer: null, sources: [], acts: [], since: null, place: null });
 
 const which = "Which kind of heat pump is the most efficient?";
 for (const scheme of process.env.DRAWN ? [] : ["light", "dark"]) {
@@ -195,7 +207,7 @@ for (const scheme of process.env.DRAWN ? [] : ["light", "dark"]) {
 
   await open("chat", scheme);
   await tell(opened(1, []), { kind: "request", id: 1, text: which, pictures: [] }, { kind: "status", look: "thinking", text: "thinking" },
-    { kind: "thoughts", thoughts: [{ title: "Plan", text: "Compare the seasonal efficiency of air, ground and water heat pumps, then look at what installing them costs." }] },
+    { kind: "act", number: 0, act: act("web", "Search the web", "heat pump types efficiency", 0, { state: "running", detail: "" }) },
     { kind: "step", step: { tool: "search", about: "heat pump types efficiency" } },
     { kind: "found", found: { about: which, pictures: false, cards: sources.map(({ title, url }) => ({ title, url, picture: null })) }, fresh: true });
   await sleep(900);
@@ -203,11 +215,37 @@ for (const scheme of process.env.DRAWN ? [] : ["light", "dark"]) {
 
   await open("chat", scheme);
   await tell(opened(2, [said(true, "Tell Grace that I will be ten minutes late")]), { kind: "status", look: "asking", text: "" },
-    { kind: "ask", id: 1, number: null, question: { title: "Let Eden use “Create draft” in Gmail?", detail: "to: grace@example.com\nsubject: Lunch today\nbody: Hi Grace, I will be ten minutes late. See you at Café Central!", note: "This can change, send or delete something there.", yes: "Allow" } });
+    { kind: "ask", id: 1, number: null, question: { title: "Let Eden use “Create draft” in Gmail?", detail: "to: grace@example.com\nsubject: Lunch today\nbody: Hi Grace, I will be ten minutes late. See you at Café Central!", note: "This can change, send or delete something there.", yes: "Allow", diff: false, steps: [], click: true, always: "" } });
   await sleep(1500);
   await save(`approval-${scheme}`);
 
-  for (const view of ["calendar", "notes", "plugins", "connectors"]) {
+  // A larger job: the plan, what was done, and the change that Eden asks about.
+  await open("chat", scheme, 940);
+  await tell(opened(4, []), { kind: "request", id: 4, text: "Check my notes on photosynthesis and correct what is wrong", pictures: [] }, { kind: "status", look: "asking", text: "" },
+    { kind: "act", number: 0, act: act("plan", "Plan", "", 0, { state: "running", detail: "", steps: ["Read the two notes", "Look up what is unclear", "Correct the notes"], done: 2 }) },
+    { kind: "act", number: 1, act: act("file", "Read", "Biology/light.md", 120) }, { kind: "act", number: 2, act: act("file", "Read", "Biology/dark.md", 90) },
+    { kind: "act", number: 3, act: act("web", "Search the web", "where does the oxygen in photosynthesis come from", 1600) },
+    { kind: "ask", id: 2, number: null, question: { title: "Change Biology/light.md?", detail: "  # Light reactions\n- The oxygen comes from carbon dioxide.\n+ The oxygen comes from water.", note: "You can undo this later.", yes: "Change", diff: true, steps: [], click: false, always: "changing notes in “Biology”" } });
+  await sleep(1500);
+  await save(`work-${scheme}`);
+
+  // The page is drawn here: in Eden it is another program's.
+  await open("chat", scheme);
+  await js(`localStorage.setItem("browser", "0.56")`);
+  const browsing = { url: "https://library.example/opening-hours", title: "Hill Road Library", loading: false, back: true, forward: false, full: false, working: true };
+  await tell(opened(5, []), { kind: "browser", now: browsing }, { kind: "request", id: 5, text: "Look up when the library opens on Saturday and reserve a desk", pictures: [] }, { kind: "status", look: "thinking", text: "" },
+    { kind: "act", number: 0, act: act("web", "Show", "library.example", 400) }, { kind: "act", number: 1, act: act("web", "Work on", "library.example", 0, { state: "running" }) }, { kind: "step", step: { tool: "screen", about: "Press “Saturday”" } });
+  await js(`document.querySelector(".beside .page").style.position = "relative"; document.querySelector(".beside .page").innerHTML = ${JSON.stringify(library)}`);
+  await sleep(900);
+  await save(`browser-${scheme}`);
+
+  await open("chat", scheme);
+  const file = (name, change) => act("file", "Create", name, 300, { file: name, change });
+  await tell(opened(6, [said(true, "Plan our trip to Lisbon: a page with the days, the costs in Excel, and slides to show my family"), said(false, "All three are ready. The costs come to 1,240 euros for three people, and the totals in the table follow when you change a number.", { acts: [file("Lisbon.docx", 1), file("Lisbon costs.xlsx", 2), file("Lisbon slides.pptx", 3)] })]));
+  await sleep(500);
+  await save(`documents-${scheme}`);
+
+  for (const view of ["calendar", "notes", "skills", "plugins", "connectors"]) {
     await open(view, scheme);
     await tell(opened(null, []));
     await sleep(300);

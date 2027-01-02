@@ -29,8 +29,10 @@
   const chosen = $derived(now?.services.find((choice) => choice.id === now?.chosen));
   const name = $derived(here ? modelTitle(here).title : chosen ? shortModel(chosen.model) : "Automatic");
 
-  async function show(event: MouseEvent) {
-    const by = event.currentTarget as HTMLElement;
+  let button: HTMLElement;
+
+  export async function show() {
+    const by = button;
     const { left, top } = by.getBoundingClientRect();
     menu.open(left, top - 6, by, true);
     await load();
@@ -69,7 +71,7 @@
   }
 </script>
 
-<button type="button" class={["model", { picked: !!now?.chosen }]} aria-haspopup="menu" aria-label="Model that answers: {name}" title="Choose the model that answers" onclick={show}>
+<button bind:this={button} type="button" class={["model", { picked: !!now?.chosen }]} aria-haspopup="menu" aria-label="Model that answers: {name}" title="Choose the model that answers" onclick={show}>
   {#if chosen}<Logo of={chosen.service} name={chosen.name} />{:else if here}<Logo of="ollama" name={here} />{/if}<span class="name">{name}</span><Icon path={DOWN} />
 </button>
 
@@ -97,7 +99,7 @@
 
 <style>
   .model { display: flex; align-items: center; gap: 8px; flex: none; height: 48px; max-width: 210px; padding: 0 10px 0 14px; border-radius: var(--eden-radius-pill); color: var(--eden-color-sun); transition: background var(--eden-fast); }
-  .model:hover { background: light-dark(var(--eden-color-charcoal), var(--eden-color-night)); }
+  .model:hover { background: var(--on-panel); }
   .model:focus-visible { outline-color: var(--eden-color-light); outline-offset: 0; }
   .model :global(svg) { width: 19px; height: 19px; flex: none; }
   @media (max-width: 560px) { .model { max-width: 132px; padding: 0 4px 0 8px; } }
@@ -106,6 +108,6 @@
   small { display: block; overflow: hidden; text-overflow: ellipsis; font-size: 14px; line-height: 1.3; color: var(--eden-color-sand); }
   button:has(small) { padding-block: 6px; line-height: 1.3; }
   p { font-size: 14px; }
-  .more { display: flex; margin-top: 4px; padding-top: 4px; border-top: 2px solid var(--eden-color-night); }
+  .more { display: flex; margin-top: 4px; padding-top: 4px; border-top: 2px solid var(--dark-bg); }
   .more button { justify-content: center; text-decoration: underline; text-underline-offset: 4px; }
 </style>

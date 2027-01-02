@@ -25,6 +25,7 @@ impl Web {
             url: "https://frankfurter.dev/".into(),
             text: told(amount, &from, &to, &rates)
                 .ok_or_else(|| format!("there is no exchange rate from {from} to {to}"))?,
+            ..Default::default()
         })
     }
 }

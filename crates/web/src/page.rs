@@ -5,7 +5,7 @@ use dom_smoothie::{Config, Readability, TextMode};
 use ureq::http::Uri;
 
 /// The title and text of a page: the article if there is one, otherwise all of it.
-pub fn readable(html: &str, url: &str) -> (String, String) {
+pub fn readable(html: &str, url: &str) -> (String, String, String) {
     let config = Config {
         text_mode: TextMode::Formatted,
         max_elements_to_parse: 60_000,
@@ -16,7 +16,8 @@ pub fn readable(html: &str, url: &str) -> (String, String) {
         .ok()
         .filter(|a| a.text_content.trim().len() > 200);
     if let Some(a) = article {
-        return (a.title.to_string(), a.text_content.to_string());
+        let date = crate::news::day(a.published_time.as_deref().unwrap_or_default());
+        return (a.title.to_string(), a.text_content.to_string(), date);
     }
     let document = Document::from(html);
     let title = document.select("title").text().trim().to_owned();
@@ -31,6 +32,7 @@ pub fn readable(html: &str, url: &str) -> (String, String) {
             title
         },
         body,
+        String::new(),
     )
 }
 
@@ -137,7 +139,7 @@ mod tests {
     fn falls_back_to_the_whole_page() {
         let html =
             "<title>Hi</title><body><nav>menu</nav><script>x()</script><p>Short page.</p></body>";
-        let (title, text) = readable(html, "https://a.example/");
+        let (title, text, _) = readable(html, "https://a.example/");
         assert_eq!((title.as_str(), text.trim()), ("Hi", "Short page."));
     }
 }

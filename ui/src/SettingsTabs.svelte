@@ -4,8 +4,6 @@
   /** The pages under "Settings". */
   export const settings: { page: Page; name: string }[] = [
     { page: "settings", name: "You and Eden" },
-    { page: "plugins", name: "Plugins" },
-    { page: "connectors", name: "Connectors" },
     { page: "voice", name: "Voice" },
     { page: "local", name: "Local models" },
     { page: "keys", name: "API services" },
