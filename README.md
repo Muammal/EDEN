@@ -134,7 +134,7 @@ recognition, the voice and the window are loaded when they are needed and closed
 
 ## State of things
 
-This is the first release. Connecting Google, Microsoft and the other services has been tested against a practice
+Version 1.1 added the browser, documents, looks and the page for plugins. Connecting Google, Microsoft and the other services has been tested against a practice
 server, not with real accounts yet. If one does not work, please
 [tell us](https://github.com/Muammal/EDEN/issues/new/choose).
 

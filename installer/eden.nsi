@@ -413,7 +413,7 @@ Section "Uninstall"
   ClearErrors
   ${GetOptions} $1 "/ERASE" $2
   IfErrors 0 erase
-  MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "Also delete everything Eden saved?$\r$\n$\r$\nThat is your chats, memory, reminders, settings, skills, notes, API keys, sign-ins, calendar addresses and the speech models in $Data. This cannot be undone." /SD IDNO IDNO keep
+  MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "Also delete everything Eden saved?$\r$\n$\r$\nThat is your chats, memory, reminders, settings, skills, notes, API keys, sign-ins, the browser's history, calendar addresses and the speech models in $Data. This cannot be undone." /SD IDNO IDNO keep
   erase:
   ; Only what is Eden's own: the folder may hold other things.
   Delete "$Data\chats.db*"
@@ -424,8 +424,13 @@ Section "Uninstall"
   Delete "$Data\usage.json"
   Delete "$Data\shelf.json"
   Delete "$Data\connectors.json"
+  Delete "$Data\habits.json"
   Delete "$Data\Eden.mcpb"
   RMDir /r "$Data\attached"
+  RMDir /r "$Data\browser"
+  RMDir /r "$Data\papers"
+  RMDir /r "$Data\print"
+  RMDir /r "$Data\replaced"
   ; If one of these is a link to another drive, only the link goes.
   RMDir "$Data\models"
   RMDir /r "$Data\models"

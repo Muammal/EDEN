@@ -22,12 +22,13 @@ const makensis = process.env.MAKENSIS ?? readdirSync(nsis).map((d) => join(nsis,
 const noca = readdirSync(join(data, "noca")).find((d) => existsSync(join(data, "noca", d, "computer_controller.exe")));
 const version = readFileSync(join(repo, "Cargo.toml"), "utf8").match(/^version = "(.+)"/m)[1];
 const preview = process.argv.includes("--preview");
-const work = join(data, "target", "installer");
+const target = process.env.CARGO_TARGET_DIR ?? join(data, "target");
+const work = join(target, "installer");
 const out = preview ? join(work, "Eden-Setup-Preview.exe") : join(data, "Eden-Setup.exe");
 
 mkdirSync(work, { recursive: true });
 pictures(work);
 
-const defines = { ART: work, REPO: repo, DATA: data, NOCA: noca, VERSION: version, OUT: out, PROGRAM: join(data, "target", "release", "eden.exe"), ...(preview && { PREVIEW: 1 }) };
+const defines = { ART: work, REPO: repo, DATA: data, NOCA: noca, VERSION: version, OUT: out, PROGRAM: join(target, "release", "eden.exe"), ...(preview && { PREVIEW: 1 }) };
 execFileSync(makensis, ["/V2", "/INPUTCHARSET", "UTF8", ...Object.entries(defines).map(([k, v]) => `/D${k}=${v}`), join(repo, "installer", "eden.nsi")], { stdio: "inherit" });
 console.log(`${out}, ${Math.round(statSync(out).size / 1e6)} MB`);

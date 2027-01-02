@@ -1046,7 +1046,7 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
 name = "eden"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1074,7 +1074,7 @@ dependencies = [
 
 [[package]]
 name = "eden-brain"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1083,7 +1083,7 @@ dependencies = [
 
 [[package]]
 name = "eden-connect"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "base64 0.22.1",
  "eden-hands",
@@ -1095,7 +1095,7 @@ dependencies = [
 
 [[package]]
 name = "eden-hands"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "rcgen",
@@ -1108,7 +1108,7 @@ dependencies = [
 
 [[package]]
 name = "eden-listen"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "cpal",
@@ -1117,7 +1117,7 @@ dependencies = [
 
 [[package]]
 name = "eden-papers"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "zip",
@@ -1125,7 +1125,7 @@ dependencies = [
 
 [[package]]
 name = "eden-speech"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "cpal",
@@ -1136,7 +1136,7 @@ dependencies = [
 
 [[package]]
 name = "eden-web"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "dom_query",
  "dom_smoothie",
